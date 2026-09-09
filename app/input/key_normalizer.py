@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class NormalizedKey:
+    code: str
+    label: str
+    kind: str
+    is_modifier: bool = False
+    modifier_name: str | None = None
+
+
+SPECIAL_CHAR_CODES = {
+    "`": ("Backquote", "`"),
+    "-": ("Minus", "-"),
+    "=": ("Equal", "="),
+    "[": ("BracketLeft", "["),
+    "]": ("BracketRight", "]"),
+    "\\": ("Backslash", "\\"),
+    ";": ("Semicolon", ";"),
+    "'": ("Quote", "'"),
+    ",": ("Comma", ","),
+    ".": ("Period", "."),
+    "/": ("Slash", "/"),
+}
+
+SHIFTED_CHAR_TO_BASE = {
+    "~": "`",
+    "_": "-",
+    "+": "=",
+    "{": "[",
+    "}": "]",
+    "|": "\\",
+    ":": ";",
+    '"': "'",
+    "<": ",",
+    ">": ".",
+    "?": "/",
+    "!": "1",
+    "@": "2",
+    "#": "3",
+    "$": "4",
+    "%": "5",
+    "^": "6",
+    "&": "7",
+    "*": "8",
+    "(": "9",
+    ")": "0",
+}
+
+SPECIAL_KEYS = {
+    "space": ("Space", "Space", "function"),
+    "enter": ("Enter", "Enter", "function"),
+    "tab": ("Tab", "Tab", "function"),
+    "backspace": ("Backspace", "Backspace", "function"),
+    "delete": ("Delete", "Del", "function"),
+    "esc": ("Escape", "Esc", "function"),
+    "escape": ("Escape", "Esc", "function"),
+    "caps_lock": ("CapsLock", "Caps", "function"),
+    "up": ("ArrowUp", "Up", "navigation"),
+    "down": ("ArrowDown", "Down", "navigation"),
+    "left": ("ArrowLeft", "Left", "navigation"),
+    "right": ("ArrowRight", "Right", "navigation"),
+    "home": ("Home", "Home", "navigation"),
+    "end": ("End", "End", "navigation"),
+    "page_up": ("PageUp", "PgUp", "navigation"),
+    "page_down": ("PageDown", "PgDn", "navigation"),
+    "insert": ("Insert", "Ins", "navigation"),
+    "print_screen": ("PrintScreen", "PrtSc", "function"),
+    "scroll_lock": ("ScrollLock", "ScrLk", "function"),
+    "pause": ("Pause", "Pause", "function"),
+    "menu": ("ContextMenu", "Menu", "function"),
+}
+
+VK_KEYS = {
+    8: ("Backspace", "Backspace", "function"),
+    9: ("Tab", "Tab", "function"),
+    13: ("Enter", "Enter", "function"),
+    16: ("ShiftLeft", "Shift", "modifier"),
+    17: ("ControlLeft", "Ctrl", "modifier"),
+    18: ("AltLeft", "Alt", "modifier"),
+    20: ("CapsLock", "Caps", "function"),
+    27: ("Escape", "Esc", "function"),
+    32: ("Space", "Space", "function"),
+    33: ("PageUp", "PgUp", "navigation"),
+    34: ("PageDown", "PgDn", "navigation"),
+    35: ("End", "End", "navigation"),
+    36: ("Home", "Home", "navigation"),
+    37: ("ArrowLeft", "Left", "navigation"),
+    38: ("ArrowUp", "Up", "navigation"),
+    39: ("ArrowRight", "Right", "navigation"),
+    40: ("ArrowDown", "Down", "navigation"),
+    45: ("Insert", "Ins", "navigation"),
+    46: ("Delete", "Del", "function"),
+    91: ("MetaLeft", "Win", "modifier"),
+    92: ("MetaRight", "Win", "modifier"),
+    93: ("ContextMenu", "Menu", "function"),
+    96: ("Numpad0", "Num 0", "numpad"),
+    97: ("Numpad1", "Num 1", "numpad"),
+    98: ("Numpad2", "Num 2", "numpad"),
+    99: ("Numpad3", "Num 3", "numpad"),
+    100: ("Numpad4", "Num 4", "numpad"),
+    101: ("Numpad5", "Num 5", "numpad"),
+    102: ("Numpad6", "Num 6", "numpad"),
+    103: ("Numpad7", "Num 7", "numpad"),
+    104: ("Numpad8", "Num 8", "numpad"),
+    105: ("Numpad9", "Num 9", "numpad"),
+    106: ("NumpadMultiply", "Num *", "numpad"),
+    107: ("NumpadAdd", "Num +", "numpad"),
+    109: ("NumpadSubtract", "Num -", "numpad"),
+    110: ("NumpadDecimal", "Num .", "numpad"),
+    111: ("NumpadDivide", "Num /", "numpad"),
+}
+
+for _vk in range(48, 58):
+    VK_KEYS[_vk] = (f"Digit{_vk - 48}", str(_vk - 48), "number")
+for _vk in range(65, 91):
+    _letter = chr(_vk)
+    VK_KEYS[_vk] = (f"Key{_letter}", _letter, "letter")
+for _vk in range(112, 124):
+    _label = f"F{_vk - 111}"
+    VK_KEYS[_vk] = (_label, _label, "function")
+
+MODIFIERS = {
+    "shift": ("ShiftLeft", "Shift"),
+    "shift_l": ("ShiftLeft", "Shift"),
+    "shift_r": ("ShiftRight", "Shift"),
+    "ctrl": ("ControlLeft", "Ctrl"),
+    "ctrl_l": ("ControlLeft", "Ctrl"),
+    "ctrl_r": ("ControlRight", "Ctrl"),
+    "alt": ("AltLeft", "Alt"),
+    "alt_l": ("AltLeft", "Alt"),
+    "alt_r": ("AltRight", "Alt"),
+    "cmd": ("MetaLeft", "Win"),
+    "cmd_l": ("MetaLeft", "Win"),
+    "cmd_r": ("MetaRight", "Win"),
+}
+
+
+def normalize_key(key: Any) -> NormalizedKey:
+    char = key if isinstance(key, str) else getattr(key, "char", None)
+    if char:
+        return _normalize_char(char)
+
+    vk = getattr(key, "vk", None)
+    if vk in VK_KEYS:
+        code, label, kind = VK_KEYS[vk]
+        is_modifier = kind == "modifier"
+        modifier_name = {"ShiftLeft": "Shift", "ControlLeft": "Ctrl", "AltLeft": "Alt", "MetaLeft": "Win", "MetaRight": "Win"}.get(code)
+        return NormalizedKey(code=code, label=label, kind=kind, is_modifier=is_modifier, modifier_name=modifier_name)
+
+    name = getattr(key, "name", None) or str(key).replace("Key.", "")
+    name = name.lower()
+
+    if name in MODIFIERS:
+        code, modifier = MODIFIERS[name]
+        return NormalizedKey(code=code, label=modifier, kind="modifier", is_modifier=True, modifier_name=modifier)
+
+    if name.startswith("f") and name[1:].isdigit():
+        label = name.upper()
+        return NormalizedKey(code=label, label=label, kind="function")
+
+    if name in SPECIAL_KEYS:
+        code, label, kind = SPECIAL_KEYS[name]
+        return NormalizedKey(code=code, label=label, kind=kind)
+
+    label = name.replace("_", " ").title()
+    return NormalizedKey(code=name.title().replace(" ", ""), label=label, kind="unknown")
+
+
+def _normalize_char(char: str) -> NormalizedKey:
+    if len(char) == 1 and 1 <= ord(char) <= 26:
+        upper = chr(ord("A") + ord(char) - 1)
+        return NormalizedKey(code=f"Key{upper}", label=upper, kind="letter")
+
+    if char in SHIFTED_CHAR_TO_BASE:
+        char = SHIFTED_CHAR_TO_BASE[char]
+
+    if len(char) == 1 and char.isalpha():
+        upper = char.upper()
+        return NormalizedKey(code=f"Key{upper}", label=upper, kind="letter")
+
+    if len(char) == 1 and char.isdigit():
+        return NormalizedKey(code=f"Digit{char}", label=char, kind="number")
+
+    if char in SPECIAL_CHAR_CODES:
+        code, label = SPECIAL_CHAR_CODES[char]
+        return NormalizedKey(code=code, label=label, kind="symbol")
+
+    return NormalizedKey(code=f"Char{ord(char):04X}", label=char, kind="symbol")

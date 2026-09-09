@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
-from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from app.input.keyboard_listener import KeyEventAggregator, KeyboardListener
@@ -13,6 +11,7 @@ from app.settings.config import ConfigManager
 from app.stats.service import StatsService
 from app.storage.database import Database
 from app.storage.repository import StatsRepository
+from app.ui.icons import app_icon, set_windows_app_user_model_id
 from app.ui.main_window import MainWindow
 from app.ui.tray import TrayController
 
@@ -105,11 +104,10 @@ class KeyPulseController(QObject):
 
 
 def main() -> int:
+    set_windows_app_user_model_id()
     app = QApplication(sys.argv)
     app.setApplicationName("KeyPulse")
-    icon_path = Path(__file__).resolve().parent.parent / "icon.png"
-    if icon_path.exists():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    app.setWindowIcon(app_icon())
     controller = KeyPulseController(app)
     controller.start()
     return app.exec()

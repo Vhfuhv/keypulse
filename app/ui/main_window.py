@@ -29,6 +29,7 @@ from app.settings.config import ConfigManager
 from app.stats.service import StatsService
 from app.storage.repository import StatsRepository
 from app.ui.widgets.charts import LineChart
+from app.ui.icons import app_icon
 from app.ui.widgets.keyboard_heatmap import KeyboardHeatmap
 from app.ui.widgets.stat_cards import StatCard, StatGrid
 
@@ -38,17 +39,6 @@ SCOPE_LABELS = {
     "week": "本周",
     "month": "本月",
     "all": "全部",
-}
-
-TYPE_LABELS = {
-    "letter": "字母",
-    "number": "数字",
-    "function": "功能键",
-    "navigation": "导航键",
-    "modifier": "修饰键",
-    "symbol": "符号",
-    "numpad": "数字键盘",
-    "unknown": "其他",
 }
 
 
@@ -70,9 +60,13 @@ class MainWindow(QMainWindow):
         self.stats = stats
         self.aggregator = aggregator
         self.force_quit = False
-        self.setWindowTitle("KeyPulse · 按键统计")
+        self.setWindowTitle("KeyPulse")
+        self.setWindowIcon(app_icon())
         self.resize(1280, 860)
         self.setMinimumSize(980, 680)
+        self.scope_boxes: list[QComboBox] = []
+        self.pause_buttons: list[QPushButton] = []
+        self._syncing_scope = False
 
         root = QWidget()
         root.setObjectName("WindowRoot")
@@ -96,10 +90,6 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.settings_tab, "设置")
         layout.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
-
-        self.scope_box.currentIndexChanged.connect(self.refresh)
-        self.refresh_button.clicked.connect(self.refresh)
-        self.pause_button.clicked.connect(self.toggle_pause)
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(5000)
@@ -138,27 +128,64 @@ class MainWindow(QMainWindow):
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.status_label)
         layout.addStretch()
-
-        range_label = QLabel("统计范围")
-        range_label.setObjectName("ToolbarLabel")
-        layout.addWidget(range_label)
-        self.scope_box = QComboBox()
-        self.scope_box.setObjectName("ScopeBox")
-        self.scope_box.setMinimumWidth(98)
-        for key, label in SCOPE_LABELS.items():
-            self.scope_box.addItem(label, key)
-        layout.addWidget(self.scope_box)
-
-        self.pause_button = QPushButton("暂停统计")
-        self.pause_button.setObjectName("SecondaryButton")
-        self.pause_button.setMinimumWidth(108)
-        layout.addWidget(self.pause_button)
-
-        self.refresh_button = QPushButton("刷新数据")
-        self.refresh_button.setObjectName("PrimaryButton")
-        self.refresh_button.setMinimumWidth(100)
-        layout.addWidget(self.refresh_button)
+        header_hint = QLabel("按分钟聚合 · 本地运行")
+        header_hint.setObjectName("HeaderHint")
+        layout.addWidget(header_hint)
         return topbar
+
+    def _build_context_toolbar(self, show_scope: bool) -> QFrame:
+        toolbar = QFrame()
+        toolbar.setObjectName("ContextBar")
+        layout = QHBoxLayout(toolbar)
+        layout.setContentsMargins(14, 9, 14, 9)
+        layout.setSpacing(10)
+
+        if show_scope:
+            range_label = QLabel("统计范围")
+            range_label.setObjectName("ToolbarLabel")
+            layout.addWidget(range_label)
+            scope_box = QComboBox()
+            scope_box.setObjectName("ScopeBox")
+            scope_box.setMinimumWidth(98)
+            for key, label in SCOPE_LABELS.items():
+                scope_box.addItem(label, key)
+            scope_box.currentIndexChanged.connect(
+                lambda _index, source=scope_box: self._on_scope_changed(source)
+            )
+            self.scope_boxes.append(scope_box)
+            if not hasattr(self, "scope_box"):
+                self.scope_box = scope_box
+            layout.addWidget(scope_box)
+        else:
+            hint = QLabel("数据每 5 秒自动刷新")
+            hint.setObjectName("ContextHint")
+            layout.addWidget(hint)
+
+        layout.addStretch()
+        pause_button = QPushButton("暂停统计")
+        pause_button.setObjectName("SecondaryButton")
+        pause_button.setMinimumWidth(108)
+        pause_button.clicked.connect(self.toggle_pause)
+        self.pause_buttons.append(pause_button)
+        layout.addWidget(pause_button)
+
+        refresh_button = QPushButton("刷新数据")
+        refresh_button.setObjectName("PrimaryButton")
+        refresh_button.setMinimumWidth(100)
+        refresh_button.clicked.connect(self.refresh)
+        layout.addWidget(refresh_button)
+        return toolbar
+
+    def _on_scope_changed(self, source: QComboBox) -> None:
+        if self._syncing_scope:
+            return
+        self._syncing_scope = True
+        index = source.currentIndex()
+        for scope_box in self.scope_boxes:
+            if scope_box is not source:
+                scope_box.setCurrentIndex(index)
+        self._syncing_scope = False
+        self.refresh()
 
     def scope(self) -> str:
         return self.scope_box.currentData()
@@ -182,7 +209,8 @@ class MainWindow(QMainWindow):
         self.status_label.setProperty("paused", paused)
         self.status_label.style().unpolish(self.status_label)
         self.status_label.style().polish(self.status_label)
-        self.pause_button.setText("恢复统计" if paused else "暂停统计")
+        for pause_button in self.pause_buttons:
+            pause_button.setText("恢复统计" if paused else "暂停统计")
 
     def refresh(self) -> None:
         scope = self.scope()
@@ -231,20 +259,6 @@ class MainWindow(QMainWindow):
         self._fill_list(self.least_keys_list, self.stats.least_keys(scope, 20))
         self._fill_list(self.combos_list, self.stats.top_combos(scope, 20))
         self._fill_list(self.symbols_list, self.stats.top_symbols(scope, 20))
-
-        insight_rows = [
-            ("活跃分钟", f"{_format_count(summary['active_minutes'])} 分钟"),
-            ("按键种类", f"{_format_count(summary['unique_keys'])} 种"),
-            ("快捷键触发", f"{_format_count(summary['combo_total'])} 次"),
-            ("符号推断", f"{_format_count(summary['symbol_total'])} 次"),
-            ("峰值分钟", _short_minute(summary["peak_minute"][0])),
-        ]
-        self._fill_list(self.insights_list, insight_rows, numbered=False)
-        category_rows = [
-            (TYPE_LABELS.get(kind, kind), count)
-            for kind, count in self.stats.type_counts(scope)
-        ]
-        self._fill_list(self.category_list, category_rows, numbered=False)
         self.range_hint.setText(f"当前查看：{scope_label} · {_period_caption(scope)}")
 
     def _build_overview_tab(self) -> QWidget:
@@ -254,8 +268,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
 
-        layout.addLayout(_heading("OVERVIEW", "你的输入仪表盘", "把按键频次、活跃节奏和快捷键习惯集中在一个视图里。"))
-
+        layout.addWidget(self._build_context_toolbar(show_scope=True))
         hero = QFrame()
         hero.setObjectName("HeroCard")
         hero_layout = QHBoxLayout(hero)
@@ -307,47 +320,9 @@ class MainWindow(QMainWindow):
             self.least_key_card,
         ]))
 
-        activity_row = QHBoxLayout()
-        activity_row.setSpacing(16)
         self.hour_chart = LineChart("按小时输入趋势", "")
-        activity_row.addWidget(self.hour_chart, 7)
-
-        insight_panel = QFrame()
-        insight_panel.setObjectName("Panel")
-        insight_layout = QVBoxLayout(insight_panel)
-        insight_layout.setContentsMargins(20, 17, 20, 16)
-        insight_layout.setSpacing(9)
-        insight_layout.addLayout(_panel_header("本段摘要", "把关键变化浓缩成几行"))
-        self.insights_list = _list_widget()
-        insight_layout.addWidget(self.insights_list, 1)
-        activity_row.addWidget(insight_panel, 3)
-        layout.addLayout(activity_row)
-
-        lower_row = QHBoxLayout()
-        lower_row.setSpacing(16)
-        category_panel = QFrame()
-        category_panel.setObjectName("Panel")
-        category_layout = QVBoxLayout(category_panel)
-        category_layout.setContentsMargins(20, 17, 20, 16)
-        category_layout.addLayout(_panel_header("按键构成", "不同类型按键的使用量"))
-        self.category_list = _list_widget()
-        category_layout.addWidget(self.category_list)
-        lower_row.addWidget(category_panel)
-
-        note_panel = QFrame()
-        note_panel.setObjectName("Panel")
-        note_layout = QVBoxLayout(note_panel)
-        note_layout.setContentsMargins(20, 17, 20, 16)
-        note_layout.addLayout(_panel_header("隐私提示", "KeyPulse 只关心频次，不读取内容"))
-        note = QLabel(
-            "所有数据都在本机按分钟聚合。不会保存输入文本、窗口标题、应用名称、网页标题或剪贴板内容。"
-        )
-        note.setObjectName("PanelDescription")
-        note.setWordWrap(True)
-        note_layout.addWidget(note)
-        note_layout.addStretch()
-        lower_row.addWidget(note_panel)
-        layout.addLayout(lower_row)
+        self.hour_chart.setMinimumHeight(320)
+        layout.addWidget(self.hour_chart)
         layout.addStretch()
         return _scroll_wrap(content)
 
@@ -357,6 +332,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
+        layout.addWidget(self._build_context_toolbar(show_scope=False))
         layout.addLayout(_heading("TRENDS", "输入节奏趋势", "观察最近几天的活跃程度，发现自己的高峰时段。"))
 
         self.range_hint = QLabel()
@@ -403,6 +379,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
+        layout.addWidget(self._build_context_toolbar(show_scope=True))
         layout.addLayout(_heading("KEYS", "按键使用地图", "从键盘热力图到排行，快速找到最常用和最少用的按键。"))
 
         self.heatmap = KeyboardHeatmap()
@@ -444,6 +421,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
+        layout.addWidget(self._build_context_toolbar(show_scope=False))
         layout.addLayout(_heading("SETTINGS", "偏好与数据管理", "控制统计状态、数据保留和本地导出。"))
 
         privacy = QFrame()
@@ -764,6 +742,15 @@ QFrame#Topbar {
     background: #ffffff;
     border: 1px solid #e4eaf2;
     border-radius: 16px;
+}
+QFrame#ContextBar {
+    background: #ffffff;
+    border: 1px solid #e4eaf2;
+    border-radius: 10px;
+}
+QLabel#HeaderHint, QLabel#ContextHint {
+    color: #9aa4b5;
+    font-size: 11px;
 }
 QLabel#BrandMark {
     background: #5965f2;

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from app.ui.icons import app_icon
 
 
 class TrayController(QObject):
@@ -14,7 +16,7 @@ class TrayController(QObject):
         super().__init__()
         self.window = window
         self.tray = QSystemTrayIcon()
-        self.tray.setIcon(make_icon(False))
+        self.tray.setIcon(app_icon())
         self.tray.setToolTip("KeyPulse")
 
         self.menu = QMenu()
@@ -56,7 +58,7 @@ class TrayController(QObject):
 
     def set_paused(self, paused: bool) -> None:
         self.pause_action.setText("恢复统计" if paused else "暂停统计")
-        self.tray.setIcon(make_icon(paused))
+        self.tray.setIcon(app_icon())
 
     def set_today_stats(self, total: int, top_key: tuple[str, int]) -> None:
         self.total_action.setText(f"今日按键数：{total}")
@@ -74,17 +76,3 @@ class TrayController(QObject):
     def _activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.show_window()
-
-
-def make_icon(paused: bool) -> QIcon:
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(QColor("transparent"))
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#7a7f87" if paused else "#2563eb"))
-    painter.setPen(QColor("#ffffff"))
-    painter.drawRoundedRect(6, 6, 52, 52, 12, 12)
-    painter.setPen(QColor("#ffffff"))
-    painter.drawText(pixmap.rect(), 0x84, "K")
-    painter.end()
-    return QIcon(pixmap)

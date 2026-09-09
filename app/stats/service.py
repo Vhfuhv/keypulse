@@ -94,21 +94,6 @@ class StatsService:
             "peak_minute": (peak[0]["minute_start"], peak[0]["total"]) if peak else ("-", 0),
         }
 
-    def type_counts(self, scope: Scope) -> list[tuple[str, int]]:
-        period = self.period(scope)
-        return [
-            (row["key_type"], int(row["total"]))
-            for row in self.repo.fetchall(
-                f"""
-                SELECT key_type, SUM(count) AS total
-                FROM key_counts {_where(period)}
-                GROUP BY key_type
-                ORDER BY total DESC
-                """,
-                _params(period),
-            )
-        ]
-
     def top_keys(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
         period = self.period(scope)
         return [

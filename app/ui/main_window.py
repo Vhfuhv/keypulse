@@ -38,7 +38,7 @@ SCOPE_LABELS = {
     "today": "今日",
     "week": "本周",
     "month": "本月",
-    "all": "全部",
+    "year": "本年",
 }
 
 
@@ -81,11 +81,11 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(False)
         self.overview_tab = self._build_overview_tab()
-        self.trends_tab = self._build_trends_tab()
+        self.analysis_tab = self._build_analysis_tab()
         self.keys_tab = self._build_keys_tab()
         self.settings_tab = self._build_settings_tab()
         self.tabs.addTab(self.overview_tab, "总览")
-        self.tabs.addTab(self.trends_tab, "趋势")
+        self.tabs.addTab(self.analysis_tab, "分析")
         self.tabs.addTab(self.keys_tab, "按键")
         self.tabs.addTab(self.settings_tab, "设置")
         layout.addWidget(self.tabs, 1)
@@ -133,33 +133,28 @@ class MainWindow(QMainWindow):
         layout.addWidget(header_hint)
         return topbar
 
-    def _build_context_toolbar(self, show_scope: bool) -> QFrame:
+    def _build_context_toolbar(self) -> QFrame:
         toolbar = QFrame()
         toolbar.setObjectName("ContextBar")
         layout = QHBoxLayout(toolbar)
-        layout.setContentsMargins(14, 9, 14, 9)
+        layout.setContentsMargins(14, 7, 14, 7)
         layout.setSpacing(10)
 
-        if show_scope:
-            range_label = QLabel("统计范围")
-            range_label.setObjectName("ToolbarLabel")
-            layout.addWidget(range_label)
-            scope_box = QComboBox()
-            scope_box.setObjectName("ScopeBox")
-            scope_box.setMinimumWidth(98)
-            for key, label in SCOPE_LABELS.items():
-                scope_box.addItem(label, key)
-            scope_box.currentIndexChanged.connect(
-                lambda _index, source=scope_box: self._on_scope_changed(source)
-            )
-            self.scope_boxes.append(scope_box)
-            if not hasattr(self, "scope_box"):
-                self.scope_box = scope_box
-            layout.addWidget(scope_box)
-        else:
-            hint = QLabel("数据每 5 秒自动刷新")
-            hint.setObjectName("ContextHint")
-            layout.addWidget(hint)
+        range_label = QLabel("统计范围")
+        range_label.setObjectName("ToolbarLabel")
+        layout.addWidget(range_label)
+        scope_box = QComboBox()
+        scope_box.setObjectName("ScopeBox")
+        scope_box.setMinimumWidth(98)
+        for key, label in SCOPE_LABELS.items():
+            scope_box.addItem(label, key)
+        scope_box.currentIndexChanged.connect(
+            lambda _index, source=scope_box: self._on_scope_changed(source)
+        )
+        self.scope_boxes.append(scope_box)
+        if not hasattr(self, "scope_box"):
+            self.scope_box = scope_box
+        layout.addWidget(scope_box)
 
         layout.addStretch()
         pause_button = QPushButton("暂停统计")
@@ -229,50 +224,44 @@ class MainWindow(QMainWindow):
         self.total_card.set_values(_format_count(summary["total"]), scope_label)
         self.top_key_card.set_values(summary["top_key"][0], f"{_format_count(summary['top_key'][1])} 次")
         self.least_key_card.set_values(summary["least_key"][0], f"{_format_count(summary['least_key'][1])} 次")
-        self.active_card.set_values(_format_count(summary["active_minutes"]), "有记录的分钟")
+        if scope == "today":
+            self.active_card.set_title("活跃分钟")
+            self.active_card.set_values(_format_count(summary["active_minutes"]), "有记录的分钟")
+        else:
+            self.active_card.set_title("活跃天数")
+            self.active_card.set_values(_format_count(summary["active_days"]), f"{scope_label}内有记录")
         self.unique_card.set_values(_format_count(summary["unique_keys"]), "出现过的按键种类")
         self.combo_card.set_values(summary["top_combo"][0], f"{_format_count(summary['top_combo'][1])} 次")
         self.symbol_card.set_values(summary["top_symbol"][0], f"{_format_count(summary['top_symbol'][1])} 次 · 推断")
         self.delete_card.set_values(f"{summary['delete_rate']:.1%}", "Backspace / 总按键")
+        self.peak_card.set_title("峰值时刻")
         self.peak_card.set_values(_format_count(summary["peak_minute"][1]), _short_minute(summary["peak_minute"][0]))
 
-        self.hour_chart.set_subtitle(f"{scope_label} · 24 小时分布")
-        self.hour_chart.set_series(self.stats.hourly_counts(scope))
-        day7 = self.stats.daily_counts(7)
-        day30 = self.stats.daily_counts(30)
-        self.day7_chart.set_series(day7)
-        self.day30_chart.set_series(day30)
-        self.day7_chart.set_subtitle("最近 7 天 · 鼠标悬停查看具体数值")
-        self.day30_chart.set_subtitle("最近 30 天 · 鼠标悬停查看具体数值")
-
-        self.trend_7_card.set_values(_format_count(sum(value for _, value in day7)), "最近 7 天")
-        self.trend_30_card.set_values(_format_count(sum(value for _, value in day30)), "最近 30 天")
-        average = round(sum(value for _, value in day30) / 30) if day30 else 0
-        self.trend_average_card.set_values(_format_count(average), "最近 30 天日均")
-        self.trend_active_card.set_values(
-            f"{sum(value > 0 for _, value in day30)} 天",
-            "最近 30 天有记录",
-        )
+        self.input_chart.set_subtitle(_trend_subtitle(scope))
+        self.input_chart.set_series(self.stats.trend_counts(scope))
 
         self.heatmap.set_counts(self.stats.heatmap_counts(scope))
         self._fill_list(self.top_keys_list, self.stats.top_keys(scope, 20))
         self._fill_list(self.least_keys_list, self.stats.least_keys(scope, 20))
         self._fill_list(self.combos_list, self.stats.top_combos(scope, 20))
         self._fill_list(self.symbols_list, self.stats.top_symbols(scope, 20))
-        self.range_hint.setText(f"当前查看：{scope_label} · {_period_caption(scope)}")
+        self._fill_list(self.week_days_list, self.stats.top_days("week", 5))
+        self._fill_list(self.month_days_list, self.stats.top_days("month", 5))
+        self._fill_list(self.year_days_list, self.stats.top_days("year", 5))
+        self._fill_list(self.year_months_list, self.stats.top_months(5))
 
     def _build_overview_tab(self) -> QWidget:
         content = QWidget()
         content.setObjectName("Page")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
 
-        layout.addWidget(self._build_context_toolbar(show_scope=True))
+        layout.addWidget(self._build_context_toolbar())
         hero = QFrame()
         hero.setObjectName("HeroCard")
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(26, 23, 26, 23)
+        hero_layout.setContentsMargins(26, 16, 26, 16)
         hero_layout.setSpacing(20)
         hero_copy = QVBoxLayout()
         hero_copy.setSpacing(4)
@@ -305,6 +294,8 @@ class MainWindow(QMainWindow):
         self.top_key_card = StatCard("最常用按键")
         self.active_card = StatCard("活跃分钟")
         self.unique_card = StatCard("按键种类")
+        for card in (self.total_card, self.top_key_card, self.active_card, self.unique_card):
+            card.setMinimumHeight(110)
         layout.addWidget(StatGrid([self.total_card, self.top_key_card, self.active_card, self.unique_card]))
 
         self.combo_card = StatCard("最常用快捷键")
@@ -312,6 +303,14 @@ class MainWindow(QMainWindow):
         self.delete_card = StatCard("删除率")
         self.peak_card = StatCard("峰值分钟")
         self.least_key_card = StatCard("最少使用按键")
+        for card in (
+            self.combo_card,
+            self.symbol_card,
+            self.delete_card,
+            self.peak_card,
+            self.least_key_card,
+        ):
+            card.setMinimumHeight(110)
         layout.addWidget(StatGrid([
             self.combo_card,
             self.symbol_card,
@@ -320,58 +319,47 @@ class MainWindow(QMainWindow):
             self.least_key_card,
         ]))
 
-        self.hour_chart = LineChart("按小时输入趋势", "")
-        self.hour_chart.setMinimumHeight(320)
-        layout.addWidget(self.hour_chart)
-        layout.addStretch()
-        return _scroll_wrap(content)
+        self.input_chart = LineChart("输入趋势", "")
+        self.input_chart.setMinimumHeight(240)
+        self.input_chart.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.input_chart, 1)
+        return content
 
-    def _build_trends_tab(self) -> QWidget:
+    def _build_analysis_tab(self) -> QWidget:
         content = QWidget()
         content.setObjectName("Page")
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
-        layout.addWidget(self._build_context_toolbar(show_scope=False))
-        layout.addLayout(_heading("TRENDS", "输入节奏趋势", "观察最近几天的活跃程度，发现自己的高峰时段。"))
-
-        self.range_hint = QLabel()
-        self.range_hint.setObjectName("RangeHint")
-        layout.addWidget(self.range_hint)
-
-        self.trend_7_card = StatCard("7 天总量")
-        self.trend_30_card = StatCard("30 天总量")
-        self.trend_average_card = StatCard("日均按键")
-        self.trend_active_card = StatCard("活跃天数")
-        layout.addWidget(StatGrid([
-            self.trend_7_card,
-            self.trend_30_card,
-            self.trend_average_card,
-            self.trend_active_card,
-        ]))
-
-        charts = QHBoxLayout()
-        charts.setSpacing(16)
-        self.day7_chart = LineChart("最近 7 天总量趋势")
-        self.day30_chart = LineChart("最近 30 天总量趋势")
-        charts.addWidget(self.day7_chart, 1)
-        charts.addWidget(self.day30_chart, 1)
-        layout.addLayout(charts)
-
-        tip = QFrame()
-        tip.setObjectName("SoftCallout")
-        tip_layout = QHBoxLayout(tip)
-        tip_layout.setContentsMargins(18, 13, 18, 13)
-        tip_label = QLabel("提示")
-        tip_label.setObjectName("CalloutLabel")
-        tip_text = QLabel("图表支持悬停查看单日数值；没有按键的日期也会保留在时间轴上。")
-        tip_text.setObjectName("CalloutText")
-        tip_layout.addWidget(tip_label)
-        tip_layout.addWidget(tip_text)
-        tip_layout.addStretch()
-        layout.addWidget(tip)
-        layout.addStretch()
-        return _scroll_wrap(content)
+        rankings = QGridLayout()
+        rankings.setHorizontalSpacing(16)
+        rankings.setVerticalSpacing(16)
+        week_panel, self.week_days_list = self._make_list_panel(
+            "本周日输入排行",
+            "按每天总按键数排序",
+        )
+        month_panel, self.month_days_list = self._make_list_panel(
+            "本月日输入排行",
+            "按每天总按键数排序",
+        )
+        year_panel, self.year_days_list = self._make_list_panel(
+            "本年日输入排行",
+            "按每天总按键数排序",
+        )
+        months_panel, self.year_months_list = self._make_list_panel(
+            "本年月度排行",
+            "按每月总按键数排序",
+        )
+        rankings.addWidget(week_panel, 0, 0)
+        rankings.addWidget(month_panel, 0, 1)
+        rankings.addWidget(year_panel, 1, 0)
+        rankings.addWidget(months_panel, 1, 1)
+        rankings.setRowStretch(0, 1)
+        rankings.setRowStretch(1, 1)
+        rankings.setColumnStretch(0, 1)
+        rankings.setColumnStretch(1, 1)
+        layout.addLayout(rankings, 1)
+        return content
 
     def _build_keys_tab(self) -> QWidget:
         content = QWidget()
@@ -379,8 +367,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
-        layout.addWidget(self._build_context_toolbar(show_scope=True))
-        layout.addLayout(_heading("KEYS", "按键使用地图", "从键盘热力图到排行，快速找到最常用和最少用的按键。"))
+        layout.addWidget(self._build_context_toolbar())
 
         self.heatmap = KeyboardHeatmap()
         self.heatmap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -400,7 +387,6 @@ class MainWindow(QMainWindow):
         lists.setColumnStretch(0, 1)
         lists.setColumnStretch(1, 1)
         layout.addLayout(lists)
-        layout.addStretch()
         return _scroll_wrap(content)
 
     def _make_list_panel(self, title: str, subtitle: str) -> tuple[QFrame, QListWidget]:
@@ -421,9 +407,6 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 20)
         layout.setSpacing(16)
-        layout.addWidget(self._build_context_toolbar(show_scope=False))
-        layout.addLayout(_heading("SETTINGS", "偏好与数据管理", "控制统计状态、数据保留和本地导出。"))
-
         privacy = QFrame()
         privacy.setObjectName("PrivacyCard")
         privacy_layout = QHBoxLayout(privacy)
@@ -655,21 +638,6 @@ class MainWindow(QMainWindow):
         widget.setUpdatesEnabled(True)
 
 
-def _heading(kicker: str, title: str, description: str) -> QVBoxLayout:
-    layout = QVBoxLayout()
-    layout.setSpacing(2)
-    kicker_label = QLabel(kicker)
-    kicker_label.setObjectName("SectionKicker")
-    title_label = QLabel(title)
-    title_label.setObjectName("SectionTitle")
-    description_label = QLabel(description)
-    description_label.setObjectName("SectionDescription")
-    layout.addWidget(kicker_label)
-    layout.addWidget(title_label)
-    layout.addWidget(description_label)
-    return layout
-
-
 def _panel_header(title: str, subtitle: str) -> QVBoxLayout:
     layout = QVBoxLayout()
     layout.setSpacing(2)
@@ -726,7 +694,18 @@ def _period_caption(scope: str) -> str:
         return f"{start:%m月%d日} 起"
     if scope == "month":
         return now.strftime("%Y年%m月")
+    if scope == "year":
+        return now.strftime("%Y年")
     return "全部历史"
+
+
+def _trend_subtitle(scope: str) -> str:
+    return {
+        "today": "今日 · 按小时",
+        "week": "本周 · 按天",
+        "month": "本月 · 按天",
+        "year": "本年 · 按月",
+    }.get(scope, "")
 
 
 STYLE = """
@@ -748,7 +727,7 @@ QFrame#ContextBar {
     border: 1px solid #e4eaf2;
     border-radius: 10px;
 }
-QLabel#HeaderHint, QLabel#ContextHint {
+QLabel#HeaderHint {
     color: #9aa4b5;
     font-size: 11px;
 }
@@ -764,7 +743,7 @@ QLabel#AppTitle {
     font-weight: 800;
     letter-spacing: 0.3px;
 }
-QLabel#AppCaption, QLabel#SectionKicker, QLabel#HeroEyebrow {
+QLabel#AppCaption, QLabel#HeroEyebrow {
     color: #8a96a9;
     font-size: 10px;
     font-weight: 800;
@@ -783,17 +762,8 @@ QLabel#StatusPill[paused="true"] {
     color: #ad6a14;
     border-color: #f6d7a6;
 }
-QLabel#ToolbarLabel, QLabel#RangeHint {
+QLabel#ToolbarLabel {
     color: #8290a5;
-}
-QLabel#SectionTitle {
-    color: #132238;
-    font-size: 25px;
-    font-weight: 800;
-}
-QLabel#SectionDescription {
-    color: #8290a5;
-    font-size: 13px;
 }
 QLabel#HeroTitle {
     color: #ffffff;
@@ -941,18 +911,6 @@ QLabel#PrivacyTitle, QLabel#SettingTitle {
     color: #132238;
     font-size: 14px;
     font-weight: 800;
-}
-QFrame#SoftCallout {
-    background: #f0f1ff;
-    border: 1px solid #dfe2ff;
-    border-radius: 10px;
-}
-QLabel#CalloutLabel {
-    color: #5965f2;
-    font-weight: 800;
-}
-QLabel#CalloutText {
-    color: #6674a4;
 }
 QScrollBar:vertical {
     background: transparent;

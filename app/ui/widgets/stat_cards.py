@@ -31,6 +31,9 @@ class StatCard(QFrame):
         self.value.setText(value)
         self.subtitle.setText(subtitle)
 
+    def set_title(self, title: str) -> None:
+        self.title.setText(title)
+
 
 class StatGrid(QWidget):
     def __init__(self, cards: list[StatCard]) -> None:

@@ -4,6 +4,8 @@ import sqlite3
 from pathlib import Path
 
 
+SCHEMA_VERSION = 1
+
 SCHEMA = """
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -31,10 +33,43 @@ CREATE TABLE IF NOT EXISTS symbol_counts (
     PRIMARY KEY (minute_start, symbol)
 );
 
-CREATE INDEX IF NOT EXISTS idx_key_counts_minute ON key_counts (minute_start);
-CREATE INDEX IF NOT EXISTS idx_combo_counts_minute ON combo_counts (minute_start);
-CREATE INDEX IF NOT EXISTS idx_symbol_counts_minute ON symbol_counts (minute_start);
+-- Rollups maintained alongside the minute tables. Statistics read from these
+-- so week/month/year views do not scan millions of minute-level rows.
+CREATE TABLE IF NOT EXISTS daily_key_counts (
+    day TEXT NOT NULL,
+    key_code TEXT NOT NULL,
+    key_label TEXT NOT NULL,
+    key_type TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, key_code)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS daily_combo_counts (
+    day TEXT NOT NULL,
+    combo_name TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, combo_name)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS daily_symbol_counts (
+    day TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, symbol)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS minute_totals (
+    minute_start TEXT NOT NULL PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 """
+
+# The primary keys already start with minute_start, so these only cost space.
+REDUNDANT_INDEXES = (
+    "idx_key_counts_minute",
+    "idx_combo_counts_minute",
+    "idx_symbol_counts_minute",
+)
 
 
 class Database:
@@ -44,11 +79,57 @@ class Database:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        migrate_legacy_key_codes(self.conn)
+        legacy_changed = migrate_legacy_key_codes(self.conn)
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1 or legacy_changed:
+            rebuild_rollups(self.conn)
+        if version < 1:
+            for index_name in REDUNDANT_INDEXES:
+                self.conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+        if version < SCHEMA_VERSION:
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
+
+
+def rebuild_rollups(conn: sqlite3.Connection) -> None:
+    """Recompute every rollup table from the minute-level tables."""
+    for table in ("daily_key_counts", "daily_combo_counts", "daily_symbol_counts", "minute_totals"):
+        conn.execute(f"DELETE FROM {table}")
+    conn.execute(
+        """
+        INSERT INTO daily_key_counts (day, key_code, key_label, key_type, count)
+        SELECT substr(minute_start, 1, 10), key_code, MAX(key_label), MAX(key_type), SUM(count)
+        FROM key_counts
+        GROUP BY substr(minute_start, 1, 10), key_code
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO daily_combo_counts (day, combo_name, count)
+        SELECT substr(minute_start, 1, 10), combo_name, SUM(count)
+        FROM combo_counts
+        GROUP BY substr(minute_start, 1, 10), combo_name
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO daily_symbol_counts (day, symbol, count)
+        SELECT substr(minute_start, 1, 10), symbol, SUM(count)
+        FROM symbol_counts
+        GROUP BY substr(minute_start, 1, 10), symbol
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO minute_totals (minute_start, count)
+        SELECT minute_start, SUM(count)
+        FROM key_counts
+        GROUP BY minute_start
+        """
+    )
 
 
 LEGACY_VK_MAPPINGS = {
@@ -69,7 +150,9 @@ LEGACY_VK_MAPPINGS = {
 }
 
 
-def migrate_legacy_key_codes(conn: sqlite3.Connection) -> None:
+def migrate_legacy_key_codes(conn: sqlite3.Connection) -> bool:
+    """Rewrite key codes produced by older versions. Return True if rows changed."""
+    changed = False
     for old_code, (new_code, label, kind) in LEGACY_VK_MAPPINGS.items():
         rows = list(
             conn.execute(
@@ -81,6 +164,7 @@ def migrate_legacy_key_codes(conn: sqlite3.Connection) -> None:
                 (old_code,),
             )
         )
+        changed = changed or bool(rows)
         for minute_start, count in rows:
             conn.execute(
                 """
@@ -108,6 +192,7 @@ def migrate_legacy_key_codes(conn: sqlite3.Connection) -> None:
                 (old_code,),
             )
         )
+        changed = changed or bool(rows)
         for minute_start, count in rows:
             conn.execute(
                 """
@@ -122,15 +207,17 @@ def migrate_legacy_key_codes(conn: sqlite3.Connection) -> None:
             )
         conn.execute("DELETE FROM key_counts WHERE key_code = ?", (old_code,))
 
-    migrate_legacy_combo_names(conn)
+    return migrate_legacy_combo_names(conn) or changed
 
 
-def migrate_legacy_combo_names(conn: sqlite3.Connection) -> None:
+def migrate_legacy_combo_names(conn: sqlite3.Connection) -> bool:
+    changed = False
     rows = list(conn.execute("SELECT minute_start, combo_name, count FROM combo_counts"))
     for minute_start, combo_name, count in rows:
         new_name = _normalize_combo_name(combo_name)
         if new_name == combo_name:
             continue
+        changed = True
         conn.execute(
             """
             INSERT INTO combo_counts (minute_start, combo_name, count)
@@ -144,6 +231,7 @@ def migrate_legacy_combo_names(conn: sqlite3.Connection) -> None:
             "DELETE FROM combo_counts WHERE minute_start = ? AND combo_name = ?",
             (minute_start, combo_name),
         )
+    return changed
 
 
 def _normalize_combo_name(combo_name: str) -> str:

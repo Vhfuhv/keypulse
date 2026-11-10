@@ -4,10 +4,12 @@ import sqlite3
 import sys
 
 from PySide6.QtCore import QObject, QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from app.input.key_state import default_key_state
 from app.input.keyboard_listener import KeyEventAggregator, KeyboardListener
-from app.settings.config import ConfigManager
+from app.settings.config import ConfigManager, app_data_dir
+from app.single_instance import SingleInstance, notify_running_instance
 from app.stats.service import StatsService
 from app.storage.database import Database
 from app.storage.repository import StatsRepository
@@ -25,7 +27,7 @@ class KeyPulseController(QObject):
         self.database = Database(self.config.database_path)
         self.repo = StatsRepository(self.database.conn)
         self.stats = StatsService(self.repo)
-        self.aggregator = KeyEventAggregator()
+        self.aggregator = KeyEventAggregator(default_key_state())
         self.aggregator.set_paused(bool(self.config.get("start_paused", False)))
         self.listener = KeyboardListener(self.aggregator)
         self.window = MainWindow(self.config, self.repo, self.stats, self.aggregator)
@@ -80,7 +82,7 @@ class KeyPulseController(QObject):
             self.aggregator.restore(counts)
             self.window.show_status_message(f"数据库写入失败：{exc}")
             return
-        self.window.refresh()
+        self.window.refresh()  # no-op while the window is hidden
         self.update_tray()
 
     def cleanup(self) -> None:
@@ -88,8 +90,8 @@ class KeyPulseController(QObject):
         self.stats.cleanup_retention(days)
 
     def update_tray(self) -> None:
-        summary = self.stats.summary("today")
-        self.tray.set_today_stats(summary["total"], summary["top_key"])
+        total, top_key = self.stats.today_brief()
+        self.tray.set_today_stats(total, top_key)
 
     def quit(self) -> None:
         if self._quitting:
@@ -108,9 +110,20 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("KeyPulse")
     app.setWindowIcon(app_icon())
+
+    instance = SingleInstance(app_data_dir() / "keypulse.lock")
+    if not instance.acquire():
+        if not notify_running_instance():
+            QMessageBox.information(None, "KeyPulse", "KeyPulse 已在运行，请在系统托盘中打开。")
+        return 0
+
     controller = KeyPulseController(app)
+    instance.activation_requested.connect(controller.tray.show_window)
     controller.start()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

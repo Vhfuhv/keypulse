@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from app.input.keyboard_listener import KeyEventAggregator
+
+
+def char_key(char: str, vk: int) -> SimpleNamespace:
+    """Mimic pynput.keyboard.KeyCode."""
+    return SimpleNamespace(char=char, vk=vk)
+
+
+def special_key(name: str, vk: int) -> SimpleNamespace:
+    """Mimic a pynput.keyboard.Key enum member."""
+    return SimpleNamespace(name=name, value=SimpleNamespace(vk=vk))
+
+
+SHIFT_L = special_key("shift", 160)
+SHIFT_R = special_key("shift_r", 161)
+CTRL_L = special_key("ctrl_l", 162)
+WIN = special_key("cmd", 91)
+TAB = special_key("tab", 9)
+SPACE = special_key("space", 32)
+
+
+class FakeKeyState:
+    """Physical keyboard state controlled by the test."""
+
+    def __init__(self) -> None:
+        self.down_vks: set[int] = set()
+        self.down_modifiers: set[str] = set()
+
+    def is_vk_down(self, vk: int) -> bool:
+        return vk in self.down_vks
+
+    def is_modifier_down(self, modifier_name: str) -> bool:
+        return modifier_name in self.down_modifiers
+
+
+def key_totals(aggregator: KeyEventAggregator) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for (_minute, code, _label, _kind), count in aggregator.drain().keys.items():
+        totals[code] = totals.get(code, 0) + count
+    return totals
+
+
+def combo_totals(aggregator: KeyEventAggregator) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for (_minute, combo), count in aggregator.drain().combos.items():
+        totals[combo] = totals.get(combo, 0) + count
+    return totals
+
+
+class AutoRepeatTests(unittest.TestCase):
+    def test_holding_a_key_counts_once(self) -> None:
+        agg = KeyEventAggregator()
+        for _ in range(20):
+            agg.handle_press(char_key("a", 65))
+        agg.handle_release(char_key("a", 65))
+        agg.handle_press(char_key("a", 65))
+        agg.handle_release(char_key("a", 65))
+        self.assertEqual(key_totals(agg), {"KeyA": 2})
+
+    def test_holding_shift_while_typing_counts_shift_once(self) -> None:
+        agg = KeyEventAggregator()
+        for _ in range(15):
+            agg.handle_press(SHIFT_L)
+        for char, vk in (("H", 72), ("I", 73)):
+            agg.handle_press(char_key(char, vk))
+            agg.handle_release(char_key(char, vk))
+        agg.handle_release(SHIFT_L)
+        self.assertEqual(key_totals(agg), {"ShiftLeft": 1, "KeyH": 1, "KeyI": 1})
+
+    def test_keys_without_vk_are_always_counted(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press("a")
+        agg.handle_press("a")
+        self.assertEqual(key_totals(agg), {"KeyA": 2})
+
+    def test_missed_release_is_recovered_from_physical_state(self) -> None:
+        state = FakeKeyState()
+        agg = KeyEventAggregator(state)
+        state.down_vks = {76}
+        agg.handle_press(char_key("l", 76))
+        # Release of L is lost (e.g. screen locked); later another key is pressed.
+        state.down_vks = {65}
+        agg.handle_press(char_key("a", 65))
+        agg.handle_release(char_key("a", 65))
+        state.down_vks = {76}
+        agg.handle_press(char_key("l", 76))
+        self.assertEqual(key_totals(agg), {"KeyL": 2, "KeyA": 1})
+
+
+class StuckModifierTests(unittest.TestCase):
+    def test_win_l_then_lost_release_does_not_pollute_later_keys(self) -> None:
+        state = FakeKeyState()
+        agg = KeyEventAggregator(state)
+        state.down_modifiers = {"Win"}
+        state.down_vks = {91, 76}
+        agg.handle_press(WIN)
+        agg.handle_press(char_key("l", 76))
+        # Screen locks: Win and L are released on the secure desktop, unseen.
+        state.down_modifiers = set()
+        state.down_vks = {72}
+        agg.handle_press(char_key("h", 72))
+        self.assertEqual(combo_totals(agg), {"Win+L": 1})
+        self.assertEqual(agg.combo_tracker.modifiers, set())
+
+    def test_stuck_shift_does_not_turn_digits_into_symbols(self) -> None:
+        state = FakeKeyState()
+        agg = KeyEventAggregator(state)
+        state.down_modifiers = {"Shift"}
+        agg.handle_press(SHIFT_L)
+        state.down_modifiers = set()  # release missed
+        agg.handle_press(char_key("1", 49))
+        self.assertEqual(agg.drain().symbols, {})
+
+    def test_without_probe_modifiers_follow_events(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press(CTRL_L)
+        agg.handle_press(char_key("\x03", 67))
+        self.assertEqual(combo_totals(agg), {"Ctrl+C": 1})
+
+
+class ShiftComboRuleTests(unittest.TestCase):
+    def press_with(self, modifiers: list, key) -> KeyEventAggregator:
+        agg = KeyEventAggregator()
+        for modifier in modifiers:
+            agg.handle_press(modifier)
+        agg.handle_press(key)
+        return agg
+
+    def test_shift_plus_letter_is_typing(self) -> None:
+        self.assertEqual(combo_totals(self.press_with([SHIFT_L], char_key("A", 65))), {})
+
+    def test_shift_plus_digit_is_symbol_not_combo(self) -> None:
+        agg = self.press_with([SHIFT_L], char_key("!", 49))
+        counts = agg.drain()
+        self.assertEqual(dict(counts.combos), {})
+        self.assertEqual([symbol for (_m, symbol) in counts.symbols], ["!"])
+
+    def test_shift_plus_space_is_typing(self) -> None:
+        self.assertEqual(combo_totals(self.press_with([SHIFT_L], SPACE)), {})
+
+    def test_shift_plus_function_key_is_combo(self) -> None:
+        self.assertEqual(combo_totals(self.press_with([SHIFT_L], TAB)), {"Shift+Tab": 1})
+
+    def test_ctrl_shift_letter_is_combo(self) -> None:
+        agg = self.press_with([CTRL_L, SHIFT_L], char_key("\x14", 84))
+        self.assertEqual(combo_totals(agg), {"Ctrl+Shift+T": 1})
+
+    def test_left_and_right_shift_are_tracked_separately(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press(SHIFT_L)
+        agg.handle_press(SHIFT_R)
+        agg.handle_release(SHIFT_R)
+        agg.handle_press(TAB)
+        self.assertEqual(combo_totals(agg), {"Shift+Tab": 1})
+
+
+class PauseTests(unittest.TestCase):
+    def test_paused_counts_nothing_but_tracks_modifiers(self) -> None:
+        agg = KeyEventAggregator()
+        agg.set_paused(True)
+        agg.handle_press(CTRL_L)
+        agg.handle_press(char_key("\x03", 67))
+        agg.set_paused(False)
+        self.assertEqual(key_totals(agg), {})
+        agg.handle_release(char_key("\x03", 67))
+        agg.handle_press(char_key("\x16", 86))
+        self.assertEqual(combo_totals(agg), {"Ctrl+V": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

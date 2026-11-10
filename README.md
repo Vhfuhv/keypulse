@@ -16,6 +16,14 @@ KeyPulse 是一个本地按键频次统计桌面软件。1.0 版本面向 Window
 .\run_keypulse.ps1
 ```
 
+同一用户只会运行一个实例，再次启动会直接唤出已运行的窗口。
+
+## 测试
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -t .
+```
+
 ## 数据位置
 
 默认数据目录：

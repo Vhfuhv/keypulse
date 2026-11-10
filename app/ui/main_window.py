@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -90,11 +90,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.settings_tab, "设置")
         layout.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
-
-        self.refresh_timer = QTimer(self)
-        self.refresh_timer.setInterval(5000)
-        self.refresh_timer.timeout.connect(self.refresh)
-        self.refresh_timer.start()
+        # Data only changes when the controller flushes (every 10 s), and it
+        # calls refresh() then, so no separate polling timer is needed.
+        self.tabs.currentChanged.connect(lambda _index: self.refresh())
 
         self.setStyleSheet(STYLE)
         self.update_pause_ui()
@@ -206,8 +204,25 @@ class MainWindow(QMainWindow):
         self.status_label.style().polish(self.status_label)
         for pause_button in self.pause_buttons:
             pause_button.setText("恢复统计" if paused else "暂停统计")
+        self.hero_description.setText(
+            "统计结果仅保留在本机，并按分钟聚合保存。"
+            if not paused
+            else "统计已暂停，恢复后会继续记录新的按键频次。"
+        )
 
     def refresh(self) -> None:
+        """Refresh only what the user can currently see."""
+        if not self.isVisible() or self.isMinimized():
+            return  # showEvent / changeEvent refresh again when it becomes visible
+        current = self.tabs.currentWidget()
+        if current is self.overview_tab:
+            self._refresh_overview()
+        elif current is self.analysis_tab:
+            self._refresh_analysis()
+        elif current is self.keys_tab:
+            self._refresh_keys()
+
+    def _refresh_overview(self) -> None:
         scope = self.scope()
         summary = self.stats.summary(scope)
         scope_label = SCOPE_LABELS[scope]
@@ -215,11 +230,6 @@ class MainWindow(QMainWindow):
         self.hero_title.setText(f"{scope_label}的输入节奏")
         self.hero_total.setText(_format_count(summary["total"]))
         self.hero_scope.setText(f"{scope_label} · {_period_caption(scope)}")
-        self.hero_description.setText(
-            "统计结果仅保留在本机，并按分钟聚合保存。"
-            if not self.aggregator.paused
-            else "统计已暂停，恢复后会继续记录新的按键频次。"
-        )
 
         self.total_card.set_values(_format_count(summary["total"]), scope_label)
         self.top_key_card.set_values(summary["top_key"][0], f"{_format_count(summary['top_key'][1])} 次")
@@ -240,11 +250,15 @@ class MainWindow(QMainWindow):
         self.input_chart.set_subtitle(_trend_subtitle(scope))
         self.input_chart.set_series(self.stats.trend_counts(scope))
 
+    def _refresh_keys(self) -> None:
+        scope = self.scope()
         self.heatmap.set_counts(self.stats.heatmap_counts(scope))
         self._fill_list(self.top_keys_list, self.stats.top_keys(scope, 20))
         self._fill_list(self.least_keys_list, self.stats.least_keys(scope, 20))
         self._fill_list(self.combos_list, self.stats.top_combos(scope, 20))
         self._fill_list(self.symbols_list, self.stats.top_symbols(scope, 20))
+
+    def _refresh_analysis(self) -> None:
         self._fill_list(self.week_days_list, self.stats.top_days("week", 5))
         self._fill_list(self.month_days_list, self.stats.top_days("month", 5))
         self._fill_list(self.year_days_list, self.stats.top_days("year", 5))
@@ -538,6 +552,7 @@ class MainWindow(QMainWindow):
         days = int(self.retention_box.currentData() or 0)
         self.config.set("retention_days", days)
         self.stats.cleanup_retention(days)
+        self.refresh()
         self.show_status_message("数据保留周期已更新")
 
     def export_current(self, kind: str) -> None:
@@ -610,6 +625,15 @@ class MainWindow(QMainWindow):
         self.repo.clear_all()
         self.refresh()
         self.show_status_message("全部数据已清空")
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
+            self.refresh()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.force_quit:

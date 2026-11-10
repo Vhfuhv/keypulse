@@ -171,6 +171,18 @@ def normalize_key(key: Any) -> NormalizedKey:
     return NormalizedKey(code=name.title().replace(" ", ""), label=label, kind="unknown")
 
 
+def raw_vk(key: Any) -> int | None:
+    """Return the Windows virtual-key code of a pynput key, if available.
+
+    ``KeyCode`` exposes ``vk`` directly; ``Key`` enum members wrap a
+    ``KeyCode`` in ``value``.
+    """
+    vk = getattr(key, "vk", None)
+    if vk is None:
+        vk = getattr(getattr(key, "value", None), "vk", None)
+    return vk if isinstance(vk, int) else None
+
+
 def _normalize_char(char: str) -> NormalizedKey:
     if len(char) == 1 and 1 <= ord(char) <= 26:
         upper = chr(ord("A") + ord(char) - 1)

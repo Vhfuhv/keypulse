@@ -16,6 +16,12 @@ class Period:
     end: str | None
 
 
+# Every scope is aligned to whole days, so day-level questions are answered
+# from the daily rollup tables and minute-level ones from ``minute_totals``.
+DAY = "day"
+MINUTE = "minute_start"
+
+
 class StatsService:
     def __init__(self, repo: StatsRepository) -> None:
         self.repo = repo
@@ -45,63 +51,65 @@ class StatsService:
 
     def summary(self, scope: Scope) -> dict:
         period = self.period(scope)
-        params = _params(period)
-        total = self._scalar(
-            f"SELECT COALESCE(SUM(count), 0) FROM key_counts {_where(period)}",
-            params,
-        )
-        unique_keys = self._scalar(
-            f"SELECT COUNT(DISTINCT key_code) FROM key_counts {_where(period)}",
-            params,
-        )
+        day_where, day_params = _where(period, DAY), _params(period, DAY)
+        minute_where, minute_params = _where(period, MINUTE), _params(period, MINUTE)
+
+        totals = self.repo.fetchall(
+            f"""
+            SELECT COALESCE(SUM(count), 0) AS total,
+                   COUNT(DISTINCT key_code) AS unique_keys,
+                   COUNT(DISTINCT day) AS active_days,
+                   COALESCE(SUM(CASE WHEN key_code = 'Backspace' THEN count ELSE 0 END), 0) AS backspace
+            FROM daily_key_counts {day_where}
+            """,
+            day_params,
+        )[0]
+        total = int(totals["total"])
+        backspace = int(totals["backspace"])
         active_minutes = self._scalar(
-            f"SELECT COUNT(DISTINCT minute_start) FROM key_counts {_where(period)}",
-            params,
-        )
-        active_days = self._scalar(
-            f"SELECT COUNT(DISTINCT substr(minute_start, 1, 10)) FROM key_counts {_where(period)}",
-            params,
+            f"SELECT COUNT(*) FROM minute_totals {_where(period, MINUTE, 'count > 0')}",
+            minute_params,
         )
         combo_total = self._scalar(
-            f"SELECT COALESCE(SUM(count), 0) FROM combo_counts {_where(period)}",
-            params,
+            f"SELECT COALESCE(SUM(count), 0) FROM daily_combo_counts {day_where}",
+            day_params,
         )
         symbol_total = self._scalar(
-            f"SELECT COALESCE(SUM(count), 0) FROM symbol_counts {_where(period)}",
-            params,
+            f"SELECT COALESCE(SUM(count), 0) FROM daily_symbol_counts {day_where}",
+            day_params,
         )
-        backspace = self._scalar(
-            f"SELECT COALESCE(SUM(count), 0) FROM key_counts {_where(period, 'key_code = ?')}",
-            (*params, "Backspace"),
-        )
-        top_key = self.top_keys(scope, 1)
-        least_key = self.least_keys(scope, 1)
-        top_combo = self.top_combos(scope, 1)
-        top_symbol = self.top_symbols(scope, 1)
         peak = self.repo.fetchall(
             f"""
-            SELECT minute_start, SUM(count) AS total
-            FROM key_counts {_where(period)}
-            GROUP BY minute_start
+            SELECT minute_start, count AS total
+            FROM minute_totals {minute_where}
             ORDER BY total DESC
             LIMIT 1
             """,
-            params,
+            minute_params,
         )
         return {
             "total": total,
-            "unique_keys": unique_keys,
+            "unique_keys": int(totals["unique_keys"]),
             "active_minutes": active_minutes,
-            "active_days": active_days,
+            "active_days": int(totals["active_days"]),
             "combo_total": combo_total,
             "symbol_total": symbol_total,
-            "top_key": _first_name_count(top_key),
-            "least_key": _first_name_count(least_key),
-            "top_combo": _first_name_count(top_combo),
-            "top_symbol": _first_name_count(top_symbol),
+            "top_key": _first_name_count(self.top_keys(scope, 1)),
+            "least_key": _first_name_count(self.least_keys(scope, 1)),
+            "top_combo": _first_name_count(self.top_combos(scope, 1)),
+            "top_symbol": _first_name_count(self.top_symbols(scope, 1)),
             "delete_rate": (backspace / total) if total else 0,
             "peak_minute": (peak[0]["minute_start"], peak[0]["total"]) if peak else ("-", 0),
         }
+
+    def today_brief(self) -> tuple[int, tuple[str, int]]:
+        """Cheap subset of ``summary("today")`` for the tray menu."""
+        period = self.period("today")
+        total = self._scalar(
+            f"SELECT COALESCE(SUM(count), 0) FROM daily_key_counts {_where(period, DAY)}",
+            _params(period, DAY),
+        )
+        return total, _first_name_count(self.top_keys("today", 1))
 
     def top_keys(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
         period = self.period(scope)
@@ -110,12 +118,12 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT key_label, SUM(count) AS total
-                FROM key_counts {_where(period)}
-                GROUP BY key_code, key_label
+                FROM daily_key_counts {_where(period, DAY)}
+                GROUP BY key_code
                 ORDER BY total DESC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
@@ -126,13 +134,13 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT key_label, SUM(count) AS total
-                FROM key_counts {_where(period)}
-                GROUP BY key_code, key_label
+                FROM daily_key_counts {_where(period, DAY)}
+                GROUP BY key_code
                 HAVING total > 0
                 ORDER BY total ASC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
@@ -143,12 +151,12 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT combo_name, SUM(count) AS total
-                FROM combo_counts {_where(period)}
+                FROM daily_combo_counts {_where(period, DAY)}
                 GROUP BY combo_name
                 ORDER BY total DESC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
@@ -159,12 +167,12 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT symbol, SUM(count) AS total
-                FROM symbol_counts {_where(period)}
+                FROM daily_symbol_counts {_where(period, DAY)}
                 GROUP BY symbol
                 ORDER BY total DESC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
@@ -175,10 +183,10 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT key_code, SUM(count) AS total
-                FROM key_counts {_where(period)}
+                FROM daily_key_counts {_where(period, DAY)}
                 GROUP BY key_code
                 """,
-                _params(period),
+                _params(period, DAY),
             )
         }
 
@@ -189,11 +197,11 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT substr(minute_start, 12, 2) AS hour, SUM(count) AS total
-                FROM key_counts {_where(period)}
+                FROM minute_totals {_where(period, MINUTE)}
                 GROUP BY hour
                 ORDER BY hour
                 """,
-                _params(period),
+                _params(period, MINUTE),
             )
         }
         return [(f"{hour:02d}:00", int(totals.get(f"{hour:02d}", 0))) for hour in range(24)]
@@ -223,13 +231,13 @@ class StatsService:
             (_day_label(row["day"], scope), int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
-                SELECT substr(minute_start, 1, 10) AS day, SUM(count) AS total
-                FROM key_counts {_where(period)}
+                SELECT day, SUM(count) AS total
+                FROM daily_key_counts {_where(period, DAY)}
                 GROUP BY day
                 ORDER BY total DESC, day DESC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
@@ -239,19 +247,19 @@ class StatsService:
             (_month_label(row["month"]), int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
-                SELECT substr(minute_start, 1, 7) AS month, SUM(count) AS total
-                FROM key_counts {_where(period)}
+                SELECT substr(day, 1, 7) AS month, SUM(count) AS total
+                FROM daily_key_counts {_where(period, DAY)}
                 GROUP BY month
                 ORDER BY total DESC, month DESC
                 LIMIT ?
                 """,
-                (*_params(period), limit),
+                (*_params(period, DAY), limit),
             )
         ]
 
     def _daily_series(self, start: datetime, days: int) -> list[tuple[str, int]]:
         period = Period(_fmt(start), _fmt(start + timedelta(days=days)))
-        totals = self._bucket_totals(period, "substr(minute_start, 1, 10)")
+        totals = self._bucket_totals(period, "day")
         return [
             (
                 (start + timedelta(days=offset)).strftime("%m-%d"),
@@ -263,7 +271,7 @@ class StatsService:
     def _monthly_series(self, start: datetime) -> list[tuple[str, int]]:
         end = start.replace(year=start.year + 1)
         period = Period(_fmt(start), _fmt(end))
-        totals = self._bucket_totals(period, "substr(minute_start, 1, 7)")
+        totals = self._bucket_totals(period, "substr(day, 1, 7)")
         return [
             (
                 f"{month}月",
@@ -278,28 +286,17 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT {expression} AS bucket, SUM(count) AS total
-                FROM key_counts {_where(period)}
+                FROM daily_key_counts {_where(period, DAY)}
                 GROUP BY bucket
                 """,
-                _params(period),
+                _params(period, DAY),
             )
         }
 
     def daily_counts(self, days: int = 30) -> list[tuple[str, int]]:
         start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
         period = Period(_fmt(start), None)
-        totals = {
-            row["day"]: row["total"]
-            for row in self.repo.fetchall(
-                f"""
-                SELECT substr(minute_start, 1, 10) AS day, SUM(count) AS total
-                FROM key_counts {_where(period)}
-                GROUP BY day
-                ORDER BY day
-                """,
-                _params(period),
-            )
-        }
+        totals = self._bucket_totals(period, "day")
         return [
             ((start + timedelta(days=offset)).strftime("%m-%d"), int(totals.get((start + timedelta(days=offset)).strftime("%Y-%m-%d"), 0)))
             for offset in range(days)
@@ -308,8 +305,9 @@ class StatsService:
     def cleanup_retention(self, days: int) -> None:
         if days <= 0:
             return
-        cutoff = datetime.now().replace(second=0, microsecond=0) - timedelta(days=days)
-        self.repo.delete_before(_fmt(cutoff))
+        # Cut at midnight so minute tables and daily rollups stay consistent.
+        cutoff = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days)
+        self.repo.delete_before_day(cutoff.strftime("%Y-%m-%d"))
 
     def _scalar(self, query: str, params: tuple = ()) -> int:
         row = self.repo.fetchall(query, params)
@@ -320,23 +318,23 @@ def _fmt(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:00")
 
 
-def _where(period: Period, extra: str | None = None) -> str:
+def _where(period: Period, column: str, extra: str | None = None) -> str:
     clauses: list[str] = []
     if period.start:
-        clauses.append("minute_start >= ?")
+        clauses.append(f"{column} >= ?")
     if period.end:
-        clauses.append("minute_start < ?")
+        clauses.append(f"{column} < ?")
     if extra:
         clauses.append(extra)
     return "WHERE " + " AND ".join(clauses) if clauses else ""
 
 
-def _params(period: Period) -> tuple:
+def _params(period: Period, column: str) -> tuple:
+    """Bounds for ``_where``; daily tables compare on the date part only."""
     params: list[str] = []
-    if period.start:
-        params.append(period.start)
-    if period.end:
-        params.append(period.end)
+    for bound in (period.start, period.end):
+        if bound:
+            params.append(bound[:10] if column == DAY else bound)
     return tuple(params)
 
 

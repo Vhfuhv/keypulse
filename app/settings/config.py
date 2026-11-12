@@ -25,6 +25,9 @@ class ConfigManager:
             "retention_days": 365,
             "close_hint_seen": False,
             "start_paused": False,
+            "close_to_tray": True,
+            "theme": "system",
+            "accent": "#3B6CF6",
         }
         self.load()
 

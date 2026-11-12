@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QColorDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.settings.config import ConfigManager
+from app.ui.icons import line_icon
+from app.ui.pages.base import SCOPE_LABELS, Page
+from app.ui.theme import ACCENT_PRESETS, palette, theme
+from app.ui.widgets.common import ComboBox, Divider, IconLabel, Segmented, ToggleSwitch, repolish
+
+
+RETENTION_OPTIONS = [("3 个月", 90), ("6 个月", 180), ("1 年", 365), ("2 年", 730), ("永久保留", 0)]
+THEME_OPTIONS = [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]
+
+
+class AccentSwatch(QAbstractButton):
+    """Round colour button; ``color=None`` is the custom-colour picker."""
+
+    def __init__(self, color: str | None, name: str) -> None:
+        super().__init__()
+        self.color = color
+        self.setCheckable(True)
+        self.setFixedSize(30, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"{name}\n{color}" if color else "自定义颜色")
+        theme().changed.connect(lambda _p: self.update())
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        pal = palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        if self.isChecked():
+            painter.setPen(QPen(pal.c("text"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(center, 13, 13)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.color:
+            painter.setBrush(QColor(self.color))
+            painter.drawEllipse(center, 10, 10)
+            return
+        gradient = QConicalGradient(center, 90)
+        for stop, color in enumerate(("#F43F5E", "#F59E0B", "#EAB308", "#22C55E", "#06B6D4", "#3B82F6", "#8B5CF6", "#F43F5E")):
+            gradient.setColorAt(stop / 7, QColor(color))
+        painter.setBrush(gradient)
+        painter.drawEllipse(center, 10, 10)
+        painter.setBrush(QColor(pal.accent_base) if self.isChecked() else pal.c("surface"))
+        painter.drawEllipse(center, 6.5, 6.5)
+        if not self.isChecked():
+            painter.setPen(QPen(pal.c("text"), 1.5))
+            painter.drawLine(QPointF(center.x() - 3, center.y()), QPointF(center.x() + 3, center.y()))
+            painter.drawLine(QPointF(center.x(), center.y() - 3), QPointF(center.x(), center.y() + 3))
+
+
+class SettingsSection(QFrame):
+    def __init__(self, title: str, danger: bool = False) -> None:
+        super().__init__()
+        self.setObjectName("Card")
+        if danger:
+            self.setProperty("danger", True)
+        self.layout_ = QVBoxLayout(self)
+        self.layout_.setContentsMargins(20, 6, 20, 6)
+        self.layout_.setSpacing(0)
+        heading = QLabel(title)
+        heading.setObjectName("SectionLabel")
+        if danger:
+            heading.setProperty("danger", True)
+        heading.setContentsMargins(0, 10, 0, 4)
+        self.layout_.addWidget(heading)
+        self._rows = 0
+
+    def add_row(self, title: str, description: str, *controls: QWidget, extra: QWidget | None = None) -> QWidget:
+        if self._rows:
+            self.layout_.addWidget(Divider())
+        self._rows += 1
+        row = QWidget()
+        row.setObjectName("Transparent")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 14, 0, 14)
+        layout.setSpacing(16)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        title_label = QLabel(title)
+        title_label.setObjectName("RowTitle")
+        text.addWidget(title_label)
+        if description:
+            desc = QLabel(description)
+            desc.setObjectName("RowDesc")
+            desc.setWordWrap(True)
+            text.addWidget(desc)
+        if extra is not None:
+            text.addSpacing(6)
+            text.addWidget(extra)
+        layout.addLayout(text, 1)
+        for control in controls:
+            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.layout_.addWidget(row)
+        return row
+
+
+class SettingsPage(Page):
+    export_requested = Signal(str, str)  # kind, scope
+    clear_today_requested = Signal()
+    clear_all_requested = Signal()
+    quit_requested = Signal()
+    retention_changed = Signal(int)
+
+    def __init__(self, config: ConfigManager) -> None:
+        super().__init__()
+        self.config = config
+        column = QVBoxLayout()
+        column.setSpacing(16)
+
+        note = QFrame()
+        note.setObjectName("PrivacyNote")
+        note_layout = QHBoxLayout(note)
+        note_layout.setContentsMargins(16, 14, 16, 14)
+        note_layout.setSpacing(12)
+        note_layout.addWidget(IconLabel("shield", 20, "good"), 0, Qt.AlignmentFlag.AlignTop)
+        note_text = QVBoxLayout()
+        note_text.setSpacing(3)
+        note_title = QLabel("数据只保存在这台电脑上")
+        note_title.setObjectName("NoteTitle")
+        note_body = QLabel("KeyPulse 只记录按分钟汇总的按键次数、快捷键次数和少量符号推断；不记录输入的文字、窗口标题、应用名称或剪贴板内容。")
+        note_body.setObjectName("NoteText")
+        note_body.setWordWrap(True)
+        note_text.addWidget(note_title)
+        note_text.addWidget(note_body)
+        note_layout.addLayout(note_text, 1)
+        column.addWidget(note)
+
+        record = SettingsSection("记录")
+        self.auto_start = ToggleSwitch(not bool(config.get("start_paused", False)))
+        self.auto_start.toggled.connect(lambda on: config.set("start_paused", not on))
+        record.add_row("启动后自动开始记录", "关闭后，软件启动时处于暂停状态", self.auto_start)
+        self.close_to_tray = ToggleSwitch(bool(config.get("close_to_tray", True)))
+        self.close_to_tray.toggled.connect(lambda on: config.set("close_to_tray", on))
+        record.add_row("关闭窗口时最小化到托盘", "在后台继续记录，可从系统托盘重新打开；关闭后点 ✕ 会直接退出", self.close_to_tray)
+        self.retention = ComboBox()
+        for text, days in RETENTION_OPTIONS:
+            self.retention.addItem(text, days)
+        index = self.retention.findData(int(config.get("retention_days", 365)))
+        self.retention.setCurrentIndex(index if index >= 0 else 2)
+        self.retention.currentIndexChanged.connect(lambda _i: self.retention_changed.emit(int(self.retention.currentData())))
+        record.add_row("数据保留时长", "超过这个时长的记录会被自动清理", self.retention)
+        column.addWidget(record)
+
+        look = SettingsSection("外观")
+        self.theme_switch = Segmented(THEME_OPTIONS, theme().mode)
+        self.theme_switch.changed.connect(theme().set_mode)
+        look.add_row("主题", "跟随系统会根据 Windows 的深色/浅色模式自动切换", self.theme_switch)
+        swatch_row = QWidget()
+        swatch_row.setObjectName("Transparent")
+        swatch_layout = QHBoxLayout(swatch_row)
+        swatch_layout.setContentsMargins(0, 0, 0, 0)
+        swatch_layout.setSpacing(4)
+        self.swatches: list[AccentSwatch] = []
+        for color, name in ACCENT_PRESETS:
+            swatch = AccentSwatch(color, name)
+            swatch.clicked.connect(lambda _c=False, value=color: theme().set_accent(value))
+            self.swatches.append(swatch)
+            swatch_layout.addWidget(swatch)
+        self.custom_swatch = AccentSwatch(None, "自定义")
+        self.custom_swatch.clicked.connect(self._pick_custom_accent)
+        swatch_layout.addWidget(self.custom_swatch)
+        swatch_layout.addSpacing(10)
+        self.hex_label = QLabel()
+        self.hex_label.setObjectName("Hex")
+        swatch_layout.addWidget(self.hex_label)
+        swatch_layout.addStretch(1)
+        look.add_row("强调色", "用于图表、热力图和选中状态；深色模式会自动提亮，浅色的强调色会自动配深色文字", extra=swatch_row)
+        column.addWidget(look)
+
+        data = SettingsSection("数据")
+        self.export_scope = ComboBox()
+        for key, text in SCOPE_LABELS.items():
+            self.export_scope.addItem(text, key)
+        self.export_format = Segmented([("csv", "CSV"), ("json", "JSON")], "csv")
+        export_button = QPushButton(" 导出")
+        export_button.setObjectName("PrimaryButton")
+        export_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        export_button.clicked.connect(
+            lambda: self.export_requested.emit(self.export_format.value(), self.export_scope.currentData())
+        )
+        self.export_button = export_button
+        data.add_row("导出统计数据", "导出所选范围内的按键、快捷键和符号统计", self.export_scope, self.export_format, export_button)
+        path = QLabel(str(config.database_path))
+        path.setObjectName("PathLabel")
+        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        folder_button = QPushButton(" 打开文件夹")
+        folder_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        folder_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(config.data_dir))))
+        self.folder_button = folder_button
+        data.add_row("数据文件位置", "", folder_button, extra=path)
+        column.addWidget(data)
+
+        danger = SettingsSection("危险操作", danger=True)
+        clear_today = QPushButton("清空今日")
+        clear_today.setObjectName("DangerButton")
+        clear_today.clicked.connect(self.clear_today_requested)
+        danger.add_row("清空今日数据", "删除今天 0 点以来的所有记录，无法恢复", clear_today)
+        clear_all = QPushButton("清空全部")
+        clear_all.setObjectName("DangerButton")
+        clear_all.clicked.connect(self.clear_all_requested)
+        danger.add_row("清空全部数据", "删除数据库中的所有记录，无法恢复", clear_all)
+        column.addWidget(danger)
+
+        about = SettingsSection("关于")
+        quit_button = QPushButton(" 退出程序")
+        quit_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        quit_button.clicked.connect(self.quit_requested)
+        self.quit_button = quit_button
+        about.add_row("KeyPulse 1.0", "Windows · PySide6 · SQLite · 只记录按键频次", quit_button)
+        column.addWidget(about)
+
+        wrapper = QHBoxLayout()
+        wrapper.addStretch(1)
+        holder = QWidget()
+        holder.setObjectName("Transparent")
+        holder.setLayout(column)
+        holder.setMaximumWidth(800)
+        column.setContentsMargins(0, 0, 0, 0)
+        wrapper.addWidget(holder, 100)
+        wrapper.addStretch(1)
+        self.layout_.addLayout(wrapper)
+        self.layout_.addStretch(1)
+
+        theme().changed.connect(self._sync_theme)
+        self._sync_theme()
+
+    def _sync_theme(self, _palette=None) -> None:
+        manager = theme()
+        self.theme_switch.set_value(manager.mode)
+        preset = False
+        for swatch in self.swatches:
+            match = swatch.color.upper() == manager.accent.upper()
+            swatch.setChecked(match)
+            preset = preset or match
+        self.custom_swatch.setChecked(not preset)
+        self.hex_label.setText(manager.accent.upper())
+        p = palette()
+        self.export_button.setIcon(line_icon("download", p.on_accent, 15))
+        self.folder_button.setIcon(line_icon("folder", p.text, 15))
+        self.quit_button.setIcon(line_icon("power", p.text, 15))
+        for widget in (self.export_button,):
+            repolish(widget)
+
+    def _pick_custom_accent(self) -> None:
+        manager = theme()
+        color = QColorDialog.getColor(QColor(manager.accent), self, "自定义强调色")
+        if color.isValid():
+            manager.set_accent(color.name())
+        self._sync_theme()
+
+    def refresh(self, scope: str) -> None:
+        """Nothing here depends on live statistics."""

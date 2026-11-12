@@ -4,7 +4,10 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QToolTip
+
+from app.ui.widgets.calendar_heatmap import KEY_LIMITS, heat_level
+from app.ui.widgets.common import ThemedWidget, compact_count, format_count, pixel_font
 
 
 @dataclass(frozen=True)
@@ -17,132 +20,144 @@ class KeyBox:
     h: float = 1.0
 
 
-LAYOUT_87: list[KeyBox] = [
-    KeyBox("Escape", "Esc", 0, 0),
-    *[KeyBox(f"F{i}", f"F{i}", 1.8 + i - 1, 0) for i in range(1, 13)],
-    KeyBox("Backquote", "`", 0, 1.4),
-    *[KeyBox(f"Digit{i}", str(i), i, 1.4) for i in range(1, 10)],
-    KeyBox("Digit0", "0", 10, 1.4),
-    KeyBox("Minus", "-", 11, 1.4),
-    KeyBox("Equal", "=", 12, 1.4),
-    KeyBox("Backspace", "Backspace", 13, 1.4, 2),
-    KeyBox("Tab", "Tab", 0, 2.4, 1.5),
-    *[KeyBox(f"Key{c}", c, 1.5 + i, 2.4) for i, c in enumerate("QWERTYUIOP")],
-    KeyBox("BracketLeft", "[", 11.5, 2.4),
-    KeyBox("BracketRight", "]", 12.5, 2.4),
-    KeyBox("Backslash", "\\", 13.5, 2.4, 1.5),
-    KeyBox("CapsLock", "Caps", 0, 3.4, 1.8),
-    *[KeyBox(f"Key{c}", c, 1.8 + i, 3.4) for i, c in enumerate("ASDFGHJKL")],
-    KeyBox("Semicolon", ";", 10.8, 3.4),
-    KeyBox("Quote", "'", 11.8, 3.4),
-    KeyBox("Enter", "Enter", 12.8, 3.4, 2.2),
-    KeyBox("ShiftLeft", "Shift", 0, 4.4, 2.2),
-    *[KeyBox(f"Key{c}", c, 2.2 + i, 4.4) for i, c in enumerate("ZXCVBNM")],
-    KeyBox("Comma", ",", 9.2, 4.4),
-    KeyBox("Period", ".", 10.2, 4.4),
-    KeyBox("Slash", "/", 11.2, 4.4),
-    KeyBox("ShiftRight", "Shift", 12.2, 4.4, 2.8),
-    KeyBox("ControlLeft", "Ctrl", 0, 5.4, 1.4),
-    KeyBox("MetaLeft", "Win", 1.4, 5.4, 1.3),
-    KeyBox("AltLeft", "Alt", 2.7, 5.4, 1.3),
-    KeyBox("Space", "Space", 4.0, 5.4, 6.0),
-    KeyBox("AltRight", "Alt", 10.0, 5.4, 1.3),
-    KeyBox("MetaRight", "Win", 11.3, 5.4, 1.3),
-    KeyBox("ContextMenu", "Menu", 12.6, 5.4, 1.3),
-    KeyBox("ControlRight", "Ctrl", 13.9, 5.4, 1.1),
-    KeyBox("Insert", "Ins", 15.5, 1.4),
-    KeyBox("Home", "Home", 16.5, 1.4),
-    KeyBox("PageUp", "PgUp", 17.5, 1.4),
-    KeyBox("Delete", "Del", 15.5, 2.4),
-    KeyBox("End", "End", 16.5, 2.4),
-    KeyBox("PageDown", "PgDn", 17.5, 2.4),
-    KeyBox("ArrowUp", "Up", 16.5, 4.4),
-    KeyBox("ArrowLeft", "Left", 15.5, 5.4),
-    KeyBox("ArrowDown", "Down", 16.5, 5.4),
-    KeyBox("ArrowRight", "Right", 17.5, 5.4),
+def _letters(chars: str, prefix: str = "Key") -> list[tuple[str, str, float]]:
+    return [(f"{prefix}{c}", c, 1.0) for c in chars]
+
+
+# Standard ANSI tenkeyless layout in key units. ``None`` codes are gaps.
+_ROWS: list[tuple[float, list[tuple[str | None, str, float]]]] = [
+    (0.0, [("Escape", "Esc", 1), (None, "", 1), *[(f"F{i}", f"F{i}", 1) for i in range(1, 5)], (None, "", 0.5),
+           *[(f"F{i}", f"F{i}", 1) for i in range(5, 9)], (None, "", 0.5),
+           *[(f"F{i}", f"F{i}", 1) for i in range(9, 13)], (None, "", 0.5),
+           ("PrintScreen", "PrtSc", 1), ("ScrollLock", "ScrLk", 1), ("Pause", "Pause", 1)]),
+    (1.35, [("Backquote", "`", 1), *[(f"Digit{c}", c, 1) for c in "1234567890"], ("Minus", "-", 1), ("Equal", "=", 1),
+            ("Backspace", "Backspace", 2), (None, "", 0.5), ("Insert", "Ins", 1), ("Home", "Home", 1), ("PageUp", "PgUp", 1)]),
+    (2.35, [("Tab", "Tab", 1.5), *_letters("QWERTYUIOP"), ("BracketLeft", "[", 1), ("BracketRight", "]", 1),
+            ("Backslash", "\\", 1.5), (None, "", 0.5), ("Delete", "Del", 1), ("End", "End", 1), ("PageDown", "PgDn", 1)]),
+    (3.35, [("CapsLock", "Caps", 1.75), *_letters("ASDFGHJKL"), ("Semicolon", ";", 1), ("Quote", "'", 1), ("Enter", "Enter", 2.25)]),
+    (4.35, [("ShiftLeft", "Shift", 2.25), *_letters("ZXCVBNM"), ("Comma", ",", 1), ("Period", ".", 1), ("Slash", "/", 1),
+            ("ShiftRight", "Shift", 2.75), (None, "", 1.5), ("ArrowUp", "↑", 1)]),
+    (5.35, [("ControlLeft", "Ctrl", 1.25), ("MetaLeft", "Win", 1.25), ("AltLeft", "Alt", 1.25), ("Space", "Space", 6.25),
+            ("AltRight", "Alt", 1.25), ("MetaRight", "Win", 1.25), ("ContextMenu", "Menu", 1.25), ("ControlRight", "Ctrl", 1.25),
+            (None, "", 0.5), ("ArrowLeft", "←", 1), ("ArrowDown", "↓", 1), ("ArrowRight", "→", 1)]),
 ]
 
 
-class KeyboardHeatmap(QWidget):
+def _build_layout() -> list[KeyBox]:
+    keys: list[KeyBox] = []
+    for y, row in _ROWS:
+        x = 0.0
+        for code, text, width in row:
+            if code:
+                keys.append(KeyBox(code, text, x, y, width))
+            x += width
+    return keys
+
+
+LAYOUT_87: list[KeyBox] = _build_layout()
+LAYOUT_CODES = frozenset(key.code for key in LAYOUT_87)
+LAYOUT_W = max(key.x + key.w for key in LAYOUT_87)
+LAYOUT_H = max(key.y + key.h for key in LAYOUT_87)
+RIGHT_SIDE = {"ShiftRight", "ControlRight", "AltRight", "MetaRight"}
+
+
+class KeyboardHeatmap(ThemedWidget):
+    PAD = 2.0
+
     def __init__(self) -> None:
         super().__init__()
         self.counts: dict[str, int] = {}
         self._hover_code: str | None = None
-        self.setObjectName("Heatmap")
-        self.setMinimumHeight(380)
         self.setMouseTracking(True)
+        self.setMinimumWidth(560)
+        self._sync_height()
 
     def set_counts(self, counts: dict[str, int]) -> None:
         self.counts = {str(code): int(count) for code, count in counts.items()}
-        self._hover_code = None
         self.update()
 
+    def _unit(self) -> float:
+        return self.width() / LAYOUT_W
+
+    def _sync_height(self) -> None:
+        height = int(self._unit() * LAYOUT_H) + 1
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_height()
+
+    def _key_rect(self, key: KeyBox) -> QRectF:
+        unit = self._unit()
+        return QRectF(key.x * unit + self.PAD, key.y * unit + self.PAD, key.w * unit - self.PAD * 2, key.h * unit - self.PAD * 2)
+
     def paintEvent(self, event) -> None:  # noqa: N802
+        pal = self.pal
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        surface = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(QColor("#e4eaf2"), 1))
-        painter.setBrush(QColor("#ffffff"))
-        painter.drawRoundedRect(surface, 16, 16)
-
-        painter.setPen(QColor("#132238"))
-        painter.drawText(QRectF(22, 15, self.width() - 44, 22), "ANSI 87 键盘热力图")
-        painter.setPen(QColor("#8290a5"))
-        painter.drawText(QRectF(22, 36, self.width() - 44, 18), "颜色越深，代表该按键在当前范围内使用越频繁")
-
-        margin_x = 22
-        top = 62
-        bottom = 34
-        max_x = max(key.x + key.w for key in LAYOUT_87)
-        max_y = max(key.y + key.h for key in LAYOUT_87)
-        unit = min(
-            (self.width() - margin_x * 2) / max_x,
-            (self.height() - top - bottom) / max_y,
-        )
-        max_count = max(self.counts.values(), default=0) or 1
+        unit = self._unit()
+        top = max((self.counts.get(k.code, 0) for k in LAYOUT_87), default=0)
+        show_counts = unit >= 44
+        label_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
+        idle_font = pixel_font(self.font(), 12)
+        count_font = pixel_font(self.font(), 12)
+        radius = max(4.0, min(7.0, unit * 0.13))
 
         for key in LAYOUT_87:
-            rect = self._key_rect(key, unit, margin_x, top)
+            rect = self._key_rect(key)
             count = self.counts.get(key.code, 0)
-            ratio = count / max_count
-            color = heat_color(ratio)
-            hovered = self._hover_code == key.code
-            painter.setPen(QPen(QColor("#5965f2" if hovered else "#d5ddea"), 2 if hovered else 1))
-            painter.setBrush(color)
-            painter.drawRoundedRect(rect, 6, 6)
+            level = heat_level(count, top, KEY_LIMITS)
+            if level == 0:
+                painter.setPen(QPen(pal.c("border"), 1))
+                painter.setBrush(pal.c("surface2"))
+                painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(pal.heat(level))
+                painter.drawRoundedRect(rect, radius, radius)
+            if key.code == self._hover_code:
+                painter.setPen(QPen(pal.c("text"), 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1, radius + 1)
 
-            label_font = QFont(painter.font())
-            label_font.setPointSize(8 if rect.width() < 42 else 9)
-            label_font.setBold(True)
-            painter.setFont(label_font)
-            painter.setPen(QColor("#ffffff" if ratio > 0.62 else "#24344d"))
-            label_rect = rect.adjusted(2, 2, -2, -rect.height() * 0.42)
-            painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, key.label)
+            painter.setPen(pal.heat_text(level))
+            painter.setFont(label_font if level else idle_font)
+            inner = rect.adjusted(7, 5, -7, -5)
+            if show_counts:
+                painter.drawText(inner, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, key.label)
+                if count:
+                    color = QColor(pal.heat_text(level))
+                    color.setAlpha(190)
+                    painter.setPen(color)
+                    painter.setFont(count_font)
+                    painter.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, compact_count(count))
+            else:
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, key.label)
 
-            if count:
-                count_font = QFont(painter.font())
-                count_font.setPointSize(7)
-                count_font.setBold(False)
-                painter.setFont(count_font)
-                painter.setPen(QColor("#e7edff" if ratio > 0.62 else "#60708a"))
-                count_rect = rect.adjusted(2, rect.height() * 0.52, -2, -3)
-                painter.drawText(count_rect, Qt.AlignmentFlag.AlignCenter, _compact(count))
-
-        self._draw_legend(painter)
+    def _key_at(self, x: float, y: float) -> KeyBox | None:
+        for key in LAYOUT_87:
+            if self._key_rect(key).contains(x, y):
+                return key
+        return None
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        code = self._key_at(event.position().x(), event.position().y())
-        self._hover_code = code
-        if code:
-            key = next(item for item in LAYOUT_87 if item.code == code)
+        key = self._key_at(event.position().x(), event.position().y())
+        code = key.code if key else None
+        if code != self._hover_code:
+            self._hover_code = code
+            self.update()
+        if key:
+            count = self.counts.get(key.code, 0)
+            total = sum(self.counts.values()) or 1
+            side = "（右）" if key.code in RIGHT_SIDE else ""
             QToolTip.showText(
-                self.mapToGlobal(event.position().toPoint() + QPoint(14, -18)),
-                f"{key.label} · {self.counts.get(code, 0):,} 次",
+                self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)),
+                f"{key.label}{side}\n{format_count(count)} 次 · {count / total * 100:.1f}%",
                 self,
             )
         else:
             QToolTip.hideText()
-        self.update()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_code = None
@@ -150,56 +165,29 @@ class KeyboardHeatmap(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    @staticmethod
-    def _key_rect(key: KeyBox, unit: float, margin_x: float, top: float) -> QRectF:
-        return QRectF(
-            margin_x + key.x * unit,
-            top + key.y * unit,
-            max(4.0, key.w * unit - 4),
-            max(4.0, key.h * unit - 4),
-        )
 
-    def _key_at(self, x: float, y: float) -> str | None:
-        margin_x = 22
-        top = 62
-        max_x = max(key.x + key.w for key in LAYOUT_87)
-        max_y = max(key.y + key.h for key in LAYOUT_87)
-        unit = min(
-            (self.width() - margin_x * 2) / max_x,
-            (self.height() - top - 34) / max_y,
-        )
-        for key in LAYOUT_87:
-            if self._key_rect(key, unit, margin_x, top).contains(x, y):
-                return key.code
-        return None
+class HeatLegend(ThemedWidget):
+    """"少 ▢▢▢▢▢▢ 多" legend for the heat ramp."""
 
-    def _draw_legend(self, painter: QPainter) -> None:
-        y = self.height() - 22
-        painter.setPen(QColor("#8290a5"))
-        painter.drawText(QRectF(22, y - 2, 54, 18), "使用频率")
-        for index, color in enumerate((0.0, 0.25, 0.5, 0.75, 1.0)):
-            x = 84 + index * 19
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(heat_color(color))
-            painter.drawRoundedRect(QRectF(x, y, 14, 14), 3, 3)
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(6 * 20 + 44, 18)
 
-
-def heat_color(ratio: float) -> QColor:
-    if ratio <= 0:
-        return QColor("#f5f7fb")
-    ratio = min(1.0, max(0.0, ratio))
-    start = QColor("#e8ecff")
-    end = QColor("#5965f2")
-    return QColor(
-        int(start.red() + (end.red() - start.red()) * ratio),
-        int(start.green() + (end.green() - start.green()) * ratio),
-        int(start.blue() + (end.blue() - start.blue()) * ratio),
-    )
-
-
-def _compact(value: int) -> str:
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:.1f}m"
-    if value >= 1_000:
-        return f"{value / 1_000:.1f}k"
-    return str(value)
+    def paintEvent(self, event) -> None:  # noqa: N802
+        pal = self.pal
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(pixel_font(self.font(), 12))
+        painter.setPen(pal.c("muted"))
+        painter.drawText(QRectF(0, 0, 18, 18), Qt.AlignmentFlag.AlignCenter, "少")
+        for level in range(6):
+            rect = QRectF(22 + level * 20, 3, 16, 12)
+            if level == 0:
+                painter.setPen(QPen(pal.c("border"), 1))
+                painter.setBrush(pal.c("surface2"))
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(pal.heat(level))
+            painter.drawRoundedRect(rect, 3, 3)
+        painter.setPen(pal.c("muted"))
+        painter.drawText(QRectF(22 + 6 * 20, 0, 20, 18), Qt.AlignmentFlag.AlignCenter, "多")

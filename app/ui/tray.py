@@ -21,7 +21,7 @@ class TrayController(QObject):
 
         self.menu = QMenu()
         self.open_action = QAction("打开主窗口")
-        self.pause_action = QAction("暂停统计")
+        self.pause_action = QAction("暂停记录")
         self.total_action = QAction("今日按键数：0")
         self.top_action = QAction("今日最常用：-")
         self.export_action = QAction("导出今日数据")
@@ -57,12 +57,12 @@ class TrayController(QObject):
         self.tray.hide()
 
     def set_paused(self, paused: bool) -> None:
-        self.pause_action.setText("恢复统计" if paused else "暂停统计")
+        self.pause_action.setText("继续记录" if paused else "暂停记录")
         self.tray.setIcon(app_icon())
 
     def set_today_stats(self, total: int, top_key: tuple[str, int]) -> None:
-        self.total_action.setText(f"今日按键数：{total}")
-        self.top_action.setText(f"今日最常用：{top_key[0]} ({top_key[1]})")
+        self.total_action.setText(f"今日按键数：{total:,}")
+        self.top_action.setText(f"今日最常用：{top_key[0]} ({top_key[1]:,})")
 
     def show_window(self) -> None:
         self.window.show()

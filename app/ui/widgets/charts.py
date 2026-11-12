@@ -1,188 +1,214 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+import math
+from dataclasses import dataclass
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QSizePolicy, QToolTip
+
+from app.ui.widgets.common import ThemedWidget, compact_count, format_count, pixel_font
 
 
-CHART_BLUE = QColor("#5965f2")
-TEXT = QColor("#132238")
-MUTED = QColor("#8290a5")
-GRID = QColor("#e9eef5")
+@dataclass(frozen=True)
+class Bucket:
+    short: str  # x-axis label; empty to skip
+    full: str  # tooltip title
+    value: int | None  # None = still in the future
 
 
-class LineChart(QWidget):
-    def __init__(self, title: str = "", subtitle: str = "") -> None:
+def nice_max(value: float) -> float:
+    if value <= 0:
+        return 4
+    power = 10 ** math.floor(math.log10(value))
+    for factor in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
+        if factor * power >= value:
+            return factor * power
+    return 10 * power
+
+
+def top_rounded_bar(x: float, y: float, w: float, h: float, r: float) -> QPainterPath:
+    r = min(r, w / 2, h)
+    path = QPainterPath(QPointF(x, y + h))
+    path.lineTo(x, y + r)
+    path.quadTo(x, y, x + r, y)
+    path.lineTo(x + w - r, y)
+    path.quadTo(x + w, y, x + w, y + r)
+    path.lineTo(x + w, y + h)
+    path.closeSubpath()
+    return path
+
+
+class BarChart(ThemedWidget):
+    PAD_L, PAD_R, PAD_T, PAD_B = 48, 6, 26, 28
+
+    def __init__(self) -> None:
         super().__init__()
-        self.title = title
-        self.subtitle = subtitle
-        self.series: list[tuple[str, int]] = []
-        self._hover_index = -1
-        self.setObjectName("Chart")
-        self.setMinimumHeight(248)
+        self.buckets: list[Bucket] = []
+        self._hover = -1
+        self.setMinimumHeight(240)
         self.setMouseTracking(True)
 
-    def set_series(self, series: list[tuple[str, int]]) -> None:
-        self.series = [(str(label), int(value)) for label, value in series]
-        self._hover_index = -1
+    def set_buckets(self, buckets: list[Bucket]) -> None:
+        self.buckets = list(buckets)
+        self._hover = -1
         self.update()
 
-    def set_subtitle(self, subtitle: str) -> None:
-        self.subtitle = subtitle
-        self.update()
+    def _plot(self) -> QRectF:
+        return QRectF(self.PAD_L, self.PAD_T, self.width() - self.PAD_L - self.PAD_R, self.height() - self.PAD_T - self.PAD_B)
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        pal = self.pal
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        _draw_surface(painter, self.rect())
+        axis_font = pixel_font(self.font(), 12)
+        painter.setFont(axis_font)
+        plot = self._plot()
+        values = [b.value or 0 for b in self.buckets]
+        top = nice_max(max(values, default=0))
 
-        painter.setPen(TEXT)
-        painter.drawText(QRectF(22, 16, self.width() - 44, 22), self.title)
-        if self.subtitle:
-            painter.setPen(MUTED)
-            painter.drawText(QRectF(22, 38, self.width() - 44, 18), self.subtitle)
+        for i in range(5):
+            y = plot.bottom() - plot.height() * i / 4
+            if i == 0:
+                painter.setPen(QPen(pal.c("border_strong"), 1))
+            else:
+                pen = QPen(pal.c("border"), 1, Qt.PenStyle.CustomDashLine)
+                pen.setDashPattern([3, 4])
+                painter.setPen(pen)
+            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            painter.setPen(pal.c("muted"))
+            painter.drawText(
+                QRectF(0, y - 9, plot.left() - 10, 18),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                compact_count(top * i / 4),
+            )
 
-        chart = _plot_rect(self.rect(), top=62)
-        if not self.series:
-            _draw_empty(painter, chart)
+        if not self.buckets or not any(values):
+            painter.setPen(pal.c("muted"))
+            painter.drawText(plot, Qt.AlignmentFlag.AlignCenter, "这段时间还没有按键记录")
+            self._draw_x_labels(painter, plot)
             return
 
-        max_value = max((value for _, value in self.series), default=0) or 1
-        _draw_grid(painter, chart, max_value)
+        n = len(self.buckets)
+        slot = plot.width() / n
+        bar_w = max(4.0, min(30.0, slot * 0.6))
+        peak = max(range(n), key=lambda i: values[i])
 
-        points: list[QPointF] = []
-        count = len(self.series)
-        for index, (_, value) in enumerate(self.series):
-            x = chart.left() + chart.width() * index / max(1, count - 1)
-            y = chart.bottom() - chart.height() * (value / max_value)
-            points.append(QPointF(x, y))
+        if 0 <= self._hover < n:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(pal.accent_mix(7))
+            painter.drawRoundedRect(QRectF(plot.left() + slot * self._hover, plot.top(), slot, plot.height()), 4, 4)
 
-        line = QPainterPath(points[0])
-        for point in points[1:]:
-            line.lineTo(point)
+        for i, bucket in enumerate(self.buckets):
+            x = plot.left() + slot * i + (slot - bar_w) / 2
+            painter.setPen(Qt.PenStyle.NoPen)
+            if bucket.value is None:
+                painter.setBrush(pal.c("border_strong"))
+                painter.drawRoundedRect(QRectF(x, plot.bottom() - 2, bar_w, 2), 1, 1)
+                continue
+            if bucket.value <= 0:
+                continue
+            h = max(2.0, plot.height() * bucket.value / top)
+            strong = i in (peak, self._hover)
+            painter.setBrush(pal.c("accent") if strong else pal.accent_mix(72))
+            painter.drawPath(top_rounded_bar(x, plot.bottom() - h, bar_w, h, 4))
+            if i == peak:
+                painter.setPen(pal.c("accent_text"))
+                painter.setFont(pixel_font(self.font(), 12, QFont.Weight.DemiBold))
+                painter.drawText(
+                    QRectF(x + bar_w / 2 - 50, plot.bottom() - h - 22, 100, 18),
+                    Qt.AlignmentFlag.AlignCenter,
+                    format_count(bucket.value),
+                )
+                painter.setFont(axis_font)
 
-        area = QPainterPath(points[0])
-        for point in points[1:]:
-            area.lineTo(point)
-        area.lineTo(points[-1].x(), chart.bottom())
-        area.lineTo(points[0].x(), chart.bottom())
-        area.closeSubpath()
+        active = [v for v in values if v > 0]
+        avg = sum(active) / len(active)
+        y = plot.bottom() - plot.height() * avg / top
+        avg_color = QColor(pal.text2)
+        avg_color.setAlpha(150)
+        pen = QPen(avg_color, 1, Qt.PenStyle.CustomDashLine)
+        pen.setDashPattern([4, 4])
+        painter.setPen(pen)
+        painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+        painter.setPen(avg_color)
+        painter.drawText(
+            QRectF(plot.right() - 160, y - 20, 160, 18),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            f"均值 {format_count(avg)}",
+        )
+        self._draw_x_labels(painter, plot)
 
-        gradient = QLinearGradient(0, chart.top(), 0, chart.bottom())
-        gradient.setColorAt(0, QColor(89, 101, 242, 62))
-        gradient.setColorAt(1, QColor(89, 101, 242, 4))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(gradient)
-        painter.drawPath(area)
-        painter.setPen(QPen(CHART_BLUE, 2.5))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(line)
-
-        for index, point in enumerate(points):
-            if len(points) <= 30 or index == self._hover_index:
-                painter.setPen(QPen(CHART_BLUE, 1.5))
-                painter.setBrush(QColor("#ffffff"))
-                radius = 5 if index == self._hover_index else 3.5
-                painter.drawEllipse(point, radius, radius)
-
-        if self._hover_index >= 0:
-            _draw_tooltip(painter, chart, self.series, self._hover_index, points)
-
-        painter.setPen(MUTED)
-        for index, (label, _) in enumerate(self.series):
-            if _should_draw_label(index, len(self.series)):
-                x = chart.left() + chart.width() * index / max(1, len(self.series) - 1)
-                painter.drawText(QRectF(x - 30, chart.bottom() + 8, 60, 18), Qt.AlignmentFlag.AlignCenter, label)
+    def _draw_x_labels(self, painter: QPainter, plot: QRectF) -> None:
+        if not self.buckets:
+            return
+        painter.setPen(self.pal.c("muted"))
+        slot = plot.width() / len(self.buckets)
+        for i, bucket in enumerate(self.buckets):
+            if bucket.short:
+                cx = plot.left() + slot * i + slot / 2
+                painter.drawText(QRectF(cx - 30, plot.bottom() + 6, 60, 18), Qt.AlignmentFlag.AlignCenter, bucket.short)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        self._hover_index = _hover_index(self, event.position().x(), top=62)
-        if self._hover_index >= 0:
-            label, value = self.series[self._hover_index]
-            QToolTip.showText(
-                self.mapToGlobal(event.position().toPoint() + QPoint(14, -18)),
-                f"{label}\n{value:,} 次",
-                self,
-            )
+        plot = self._plot()
+        x = event.position().x()
+        index = -1
+        if self.buckets and plot.left() <= x <= plot.right():
+            index = min(len(self.buckets) - 1, int((x - plot.left()) / (plot.width() / len(self.buckets))))
+        if index != self._hover:
+            self._hover = index
+            self.update()
+        if index >= 0:
+            bucket = self.buckets[index]
+            value = "尚未到来" if bucket.value is None else f"{format_count(bucket.value)} 次"
+            QToolTip.showText(self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)), f"{bucket.full}\n{value}", self)
         else:
             QToolTip.hideText()
-        self.update()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        self._hover_index = -1
+        self._hover = -1
         QToolTip.hideText()
         self.update()
         super().leaveEvent(event)
 
 
-def _draw_surface(painter: QPainter, rect) -> None:
-    surface = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)
-    painter.setPen(QPen(QColor("#e4eaf2"), 1))
-    painter.setBrush(QColor("#ffffff"))
-    painter.drawRoundedRect(surface, 16, 16)
+class Sparkline(ThemedWidget):
+    """Tiny trend line; shrinks (and eventually hides) in narrow cards."""
 
+    def __init__(self, width: int = 92, height: int = 34) -> None:
+        super().__init__()
+        self.values: list[int] = []
+        self.setFixedHeight(height)
+        self.setMaximumWidth(width)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-def _plot_rect(rect, top: int = 52) -> QRectF:
-    return QRectF(rect).adjusted(62, top, -22, -42)
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.maximumWidth(), self.height())
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self.height())
 
-def _draw_empty(painter: QPainter, chart: QRectF) -> None:
-    painter.setPen(MUTED)
-    painter.drawText(chart, Qt.AlignmentFlag.AlignCenter, "暂无数据")
+    def set_values(self, values: list[int]) -> None:
+        self.values = list(values)
+        self.update()
 
-
-def _draw_grid(painter: QPainter, chart: QRectF, max_value: int) -> None:
-    for index in range(5):
-        ratio = index / 4
-        y = chart.top() + chart.height() * ratio
-        painter.setPen(QPen(GRID, 1))
-        painter.drawLine(QPointF(chart.left(), y), QPointF(chart.right(), y))
-        value = int(max_value * (1 - ratio))
-        painter.setPen(MUTED)
-        painter.drawText(
-            QRectF(0, y - 9, 52, 18),
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            _compact(value),
-        )
-
-
-def _compact(value: int) -> str:
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:.1f}m"
-    if value >= 1_000:
-        return f"{value / 1_000:.1f}k"
-    return str(value)
-
-
-def _should_draw_label(index: int, count: int) -> bool:
-    if count <= 12:
-        return True
-    step = 3 if count == 24 else max(1, count // 7)
-    return index % step == 0 or index == count - 1
-
-
-def _hover_index(widget: QWidget, x: float, top: int = 52) -> int:
-    if not widget.series:
-        return -1
-    chart = _plot_rect(widget.rect(), top=top)
-    if x < chart.left() or x > chart.right():
-        return -1
-    if len(widget.series) == 1:
-        return 0
-    position = (x - chart.left()) / chart.width() * (len(widget.series) - 1)
-    index = round(position)
-    return index if 0 <= index < len(widget.series) else -1
-
-
-def _draw_tooltip(
-    painter: QPainter,
-    chart: QRectF,
-    series: list[tuple[str, int]],
-    index: int,
-    points: list[QPointF] | None = None,
-) -> None:
-    if points:
-        x = points[index].x()
-    else:
-        x = chart.left() + chart.width() * index / max(1, len(series) - 1)
-    painter.setPen(QPen(QColor(89, 101, 242, 90), 1, Qt.PenStyle.DashLine))
-    painter.drawLine(QPointF(x, chart.top()), QPointF(x, chart.bottom()))
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if len(self.values) < 2 or self.width() < 40:
+            return
+        pal = self.pal
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        top = max(self.values) or 1
+        step = w / (len(self.values) - 1)
+        points = [QPointF(i * step, h - 2 - (v / top) * (h - 4)) for i, v in enumerate(self.values)]
+        fill = QColor(pal.accent)
+        fill.setAlpha(36)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawPolygon(QPolygonF([QPointF(0, h), *points, QPointF(w, h)]))
+        pen = QPen(pal.c("accent"), 1.6)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolyline(QPolygonF(points))

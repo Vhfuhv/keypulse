@@ -3,44 +3,78 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from app.ui.theme import palette
+from app.ui.widgets.common import icon_chip, repolish
 
-class StatCard(QFrame):
-    def __init__(self, title: str, value: str = "-", subtitle: str = "") -> None:
+
+class KpiCard(QFrame):
+    """Headline number with an icon, a caption row and optional extras."""
+
+    def __init__(self, icon: str, title: str, right: QWidget | None = None) -> None:
         super().__init__()
-        self.setObjectName("StatCard")
-        self.setMinimumHeight(126)
-        self.title = QLabel(title)
-        self.title.setObjectName("StatTitle")
-        self.value = QLabel(value)
-        self.value.setObjectName("StatValue")
-        self.value.setWordWrap(True)
-        self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.subtitle = QLabel(subtitle)
-        self.subtitle.setObjectName("StatSubtitle")
-        self.subtitle.setWordWrap(True)
-        self.subtitle.setMinimumHeight(18)
-
+        self.setObjectName("Card")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 15, 18, 15)
-        layout.setSpacing(7)
-        layout.addWidget(self.title)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(0)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(icon_chip(icon))
+        self.title = QLabel(title)
+        self.title.setObjectName("KpiLabel")
+        top.addWidget(self.title)
+        top.addStretch(1)
+        if right is not None:
+            top.addWidget(right, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
+        layout.addSpacing(12)
+
+        self.value = QLabel("0")
+        self.value.setObjectName("KpiValue")
+        self.value.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.value)
-        layout.addWidget(self.subtitle)
+        layout.addSpacing(6)
 
-    def set_values(self, value: str, subtitle: str = "") -> None:
+        foot = QHBoxLayout()
+        foot.setSpacing(6)
+        self.delta = QLabel()
+        self.delta.setObjectName("Delta")
+        self.delta.hide()
+        foot.addWidget(self.delta)
+        self.foot = QLabel()
+        self.foot.setObjectName("KpiFoot")
+        self.foot.setWordWrap(True)
+        foot.addWidget(self.foot, 1)
+        layout.addLayout(foot)
+        self.extra = QVBoxLayout()
+        self.extra.setContentsMargins(0, 10, 0, 0)
+        layout.addLayout(self.extra)
+        layout.addStretch(1)
+
+    def set_value(self, value: str, unit: str = "") -> None:
+        """``unit`` is rendered smaller next to the number, e.g. 8.9 %."""
+        if unit:
+            p = palette()
+            value = f'{value}<span style="font-size:14px; font-weight:500; color:{p.text2};">&nbsp;{unit}</span>'
         self.value.setText(value)
-        self.subtitle.setText(subtitle)
 
-    def set_title(self, title: str) -> None:
-        self.title.setText(title)
+    def set_parts(self, parts: list[tuple[str, str]]) -> None:
+        """Mixed big/small text, e.g. [("2", "小时"), ("14", "分")]."""
+        p = palette()
+        html = "".join(
+            f'{big}<span style="font-size:14px; font-weight:500; color:{p.text2};">&nbsp;{small}&nbsp;</span>'
+            for big, small in parts
+        )
+        self.value.setText(html)
 
+    def set_foot(self, text: str) -> None:
+        self.foot.setText(text)
 
-class StatGrid(QWidget):
-    def __init__(self, cards: list[StatCard]) -> None:
-        super().__init__()
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-        for card in cards:
-            layout.addWidget(card, 1)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+    def set_delta(self, text: str | None, tone: str = "flat") -> None:
+        if text is None:
+            self.delta.hide()
+            return
+        self.delta.setText(text)
+        self.delta.setProperty("tone", tone)
+        repolish(self.delta)
+        self.delta.show()

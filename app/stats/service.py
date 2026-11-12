@@ -21,6 +21,15 @@ class Period:
 DAY = "day"
 MINUTE = "minute_start"
 
+# Categories for ``kind_breakdown``, in display order.
+KIND_LETTER = "字母"
+KIND_SPACE = "空格 · 回车 · Tab"
+KIND_NUMBER = "数字"
+KIND_DELETE = "删除"
+KIND_MODIFIER = "修饰键"
+KIND_OTHER = "符号 · 导航 · 功能键"
+KIND_CATEGORIES = (KIND_LETTER, KIND_SPACE, KIND_NUMBER, KIND_DELETE, KIND_MODIFIER, KIND_OTHER)
+
 
 class StatsService:
     def __init__(self, repo: StatsRepository) -> None:
@@ -59,13 +68,15 @@ class StatsService:
             SELECT COALESCE(SUM(count), 0) AS total,
                    COUNT(DISTINCT key_code) AS unique_keys,
                    COUNT(DISTINCT day) AS active_days,
-                   COALESCE(SUM(CASE WHEN key_code = 'Backspace' THEN count ELSE 0 END), 0) AS backspace
+                   COALESCE(SUM(CASE WHEN key_code = 'Backspace' THEN count ELSE 0 END), 0) AS backspace,
+                   COALESCE(SUM(CASE WHEN key_code = 'Delete' THEN count ELSE 0 END), 0) AS delete_count
             FROM daily_key_counts {day_where}
             """,
             day_params,
         )[0]
         total = int(totals["total"])
         backspace = int(totals["backspace"])
+        delete_count = int(totals["delete_count"])
         active_minutes = self._scalar(
             f"SELECT COUNT(*) FROM minute_totals {_where(period, MINUTE, 'count > 0')}",
             minute_params,
@@ -98,7 +109,10 @@ class StatsService:
             "least_key": _first_name_count(self.least_keys(scope, 1)),
             "top_combo": _first_name_count(self.top_combos(scope, 1)),
             "top_symbol": _first_name_count(self.top_symbols(scope, 1)),
-            "delete_rate": (backspace / total) if total else 0,
+            "backspace": backspace,
+            "delete_count": delete_count,
+            # Both Backspace and Delete count as "deleting".
+            "delete_rate": ((backspace + delete_count) / total) if total else 0,
             "peak_minute": (peak[0]["minute_start"], peak[0]["total"]) if peak else ("-", 0),
         }
 
@@ -302,6 +316,99 @@ class StatsService:
             for offset in range(days)
         ]
 
+    def previous_total(self, scope: Scope) -> int | None:
+        """Total of the previous period up to the same elapsed time.
+
+        Today is compared with yesterday until the same clock time, this week
+        with last week until the same weekday and time, and so on. Returns
+        ``None`` when the previous window has no data to compare against.
+        """
+        if scope not in ("today", "week", "month", "year"):
+            return None
+        now = datetime.now()
+        start = _parse_period_start(self.period(scope))
+        if scope == "today":
+            prev_start = start - timedelta(days=1)
+        elif scope == "week":
+            prev_start = start - timedelta(days=7)
+        elif scope == "month":
+            prev_start = (start - timedelta(days=1)).replace(day=1)
+        else:
+            prev_start = start.replace(year=start.year - 1)
+        prev_end = min(prev_start + (now - start), start)
+        total = self._scalar(
+            "SELECT COALESCE(SUM(count), 0) FROM minute_totals WHERE minute_start >= ? AND minute_start < ?",
+            (_fmt(prev_start), _fmt(prev_end)),
+        )
+        return total or None
+
+    def kind_breakdown(self, scope: Scope) -> list[tuple[str, int]]:
+        """Key presses grouped into the categories shown on the overview page."""
+        period = self.period(scope)
+        totals = dict.fromkeys(KIND_CATEGORIES, 0)
+        for row in self.repo.fetchall(
+            f"""
+            SELECT key_code, key_type, SUM(count) AS total
+            FROM daily_key_counts {_where(period, DAY)}
+            GROUP BY key_code, key_type
+            """,
+            _params(period, DAY),
+        ):
+            totals[_kind_category(row["key_code"], row["key_type"])] += int(row["total"])
+        return list(totals.items())
+
+    def calendar_counts(self, year: int | None = None) -> dict[str, int]:
+        """Return ``{"YYYY-MM-DD": total}`` for every recorded day of a year."""
+        year = year or datetime.now().year
+        period = Period(f"{year:04d}-01-01 00:00:00", f"{year + 1:04d}-01-01 00:00:00")
+        return self._bucket_totals(period, "day")
+
+    def first_record_day(self) -> str | None:
+        row = self.repo.fetchall("SELECT MIN(day) FROM daily_key_counts")
+        return row[0][0] if row and row[0][0] else None
+
+    def top_day_dates(self, scope: Scope, limit: int = 8) -> list[tuple[datetime, int]]:
+        """Like ``top_days`` but returns real dates so the UI can format them."""
+        if scope not in ("week", "month", "year"):
+            raise ValueError("top_day_dates only supports week, month, or year scopes")
+        period = self.period(scope)
+        return [
+            (datetime.strptime(row["day"], "%Y-%m-%d"), int(row["total"]))
+            for row in self.repo.fetchall(
+                f"""
+                SELECT day, SUM(count) AS total
+                FROM daily_key_counts {_where(period, DAY)}
+                GROUP BY day
+                HAVING total > 0
+                ORDER BY total DESC, day DESC
+                LIMIT ?
+                """,
+                (*_params(period, DAY), limit),
+            )
+        ]
+
+    def month_stats(self, year: int | None = None) -> list[tuple[int, int, int]]:
+        """Return ``(month, total, active_days)`` for months with data, in order."""
+        year = year or datetime.now().year
+        period = Period(f"{year:04d}-01-01 00:00:00", f"{year + 1:04d}-01-01 00:00:00")
+        return [
+            (int(row["month"][5:7]), int(row["total"]), int(row["days"]))
+            for row in self.repo.fetchall(
+                f"""
+                SELECT month, SUM(total) AS total, COUNT(*) AS days
+                FROM (
+                    SELECT substr(day, 1, 7) AS month, day, SUM(count) AS total
+                    FROM daily_key_counts {_where(period, DAY)}
+                    GROUP BY day
+                    HAVING total > 0
+                )
+                GROUP BY month
+                ORDER BY month
+                """,
+                _params(period, DAY),
+            )
+        ]
+
     def cleanup_retention(self, days: int) -> None:
         if days <= 0:
             return
@@ -361,3 +468,17 @@ def _month_label(month: str) -> str:
 
 def _first_name_count(items: list[tuple[str, int]]) -> tuple[str, int]:
     return items[0] if items else ("-", 0)
+
+
+def _kind_category(code: str, kind: str) -> str:
+    if code in ("Space", "Enter", "Tab"):
+        return KIND_SPACE
+    if code in ("Backspace", "Delete"):
+        return KIND_DELETE
+    if kind == "letter":
+        return KIND_LETTER
+    if kind in ("number", "numpad"):
+        return KIND_NUMBER
+    if kind == "modifier" or code == "CapsLock":
+        return KIND_MODIFIER
+    return KIND_OTHER

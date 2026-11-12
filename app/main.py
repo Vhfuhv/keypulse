@@ -4,6 +4,7 @@ import sqlite3
 import sys
 
 from PySide6.QtCore import QObject, QTimer
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.input.key_state import default_key_state
@@ -15,6 +16,7 @@ from app.storage.database import Database
 from app.storage.repository import StatsRepository
 from app.ui.icons import app_icon, set_windows_app_user_model_id
 from app.ui.main_window import MainWindow
+from app.ui.theme import init_theme
 from app.ui.tray import TrayController
 
 
@@ -24,6 +26,7 @@ class KeyPulseController(QObject):
         self.app = app
         self._quitting = False
         self.config = ConfigManager()
+        self.theme = init_theme(self.config)
         self.database = Database(self.config.database_path)
         self.repo = StatsRepository(self.database.conn)
         self.stats = StatsService(self.repo)
@@ -110,6 +113,12 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("KeyPulse")
     app.setWindowIcon(app_icon())
+    # Fusion renders style sheets consistently; the theme supplies all colours.
+    app.setStyle("Fusion")
+    font = QFont()
+    font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"])
+    font.setPixelSize(13)
+    app.setFont(font)
 
     instance = SingleInstance(app_data_dir() / "keypulse.lock")
     if not instance.acquire():

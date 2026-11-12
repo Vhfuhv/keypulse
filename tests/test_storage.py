@@ -82,6 +82,89 @@ class RollupTests(StorageTestCase):
         return self.db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
+class DashboardQueryTests(StorageTestCase):
+    def test_delete_rate_counts_backspace_and_delete(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(hour=9), "KeyA", "A", "letter", 6),
+                (minute(hour=9), "Backspace", "Backspace", "function", 3),
+                (minute(hour=9), "Delete", "Del", "function", 1),
+            ],
+            [],
+            [],
+        )
+        summary = self.stats.summary("today")
+        self.assertEqual((summary["backspace"], summary["delete_count"]), (3, 1))
+        self.assertAlmostEqual(summary["delete_rate"], 4 / 10)
+
+    def test_kind_breakdown_groups_keys(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(hour=9), "KeyA", "A", "letter", 5),
+                (minute(hour=9), "Space", "Space", "function", 4),
+                (minute(hour=9), "Digit1", "1", "number", 3),
+                (minute(hour=9), "Numpad2", "Num 2", "numpad", 1),
+                (minute(hour=9), "Backspace", "Backspace", "function", 2),
+                (minute(hour=9), "ShiftLeft", "Shift", "modifier", 2),
+                (minute(hour=9), "F5", "F5", "function", 1),
+            ],
+            [],
+            [],
+        )
+        breakdown = dict(self.stats.kind_breakdown("today"))
+        self.assertEqual(
+            breakdown,
+            {"字母": 5, "空格 · 回车 · Tab": 4, "数字": 4, "删除": 2, "修饰键": 2, "符号 · 导航 · 功能键": 1},
+        )
+
+    def test_previous_total_compares_same_elapsed_time(self) -> None:
+        now = datetime.now()
+        if now.hour == 0 and now.minute < 2:
+            self.skipTest("too close to midnight to place an earlier minute today")
+        earlier = (now - timedelta(minutes=1)).replace(second=0, microsecond=0)
+        yesterday_before = (earlier - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:00")
+        yesterday_after = (now + timedelta(minutes=5) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:00")
+        self.assertIsNone(self.stats.previous_total("today"))
+        self.repo.add_buffered_counts(
+            [
+                (yesterday_before, "KeyA", "A", "letter", 7),
+                (yesterday_after, "KeyB", "B", "letter", 100),
+            ],
+            [],
+            [],
+        )
+        # Only the part of yesterday before the current clock time counts.
+        if yesterday_after[:10] == yesterday_before[:10]:
+            self.assertEqual(self.stats.previous_total("today"), 7)
+
+    def test_calendar_month_and_top_day_queries(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(0), "KeyA", "A", "letter", 5),
+                (minute(0, 11), "KeyB", "B", "letter", 4),
+                (minute(1), "KeyA", "A", "letter", 2),
+            ],
+            [],
+            [],
+        )
+        today = datetime.now().strftime("%Y-%m-%d")
+        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        calendar = self.stats.calendar_counts()
+        self.assertEqual(calendar[today], 9)
+        if yesterday[:4] == today[:4]:
+            self.assertEqual(calendar[yesterday], 2)
+        self.assertEqual(self.stats.first_record_day(), min(today, yesterday))
+
+        top = self.stats.top_day_dates("year", 5)
+        self.assertEqual(top[0][0].strftime("%Y-%m-%d"), today)
+        self.assertEqual(top[0][1], 9)
+
+        months = self.stats.month_stats()
+        this_month = datetime.now().month
+        month_row = next(row for row in months if row[0] == this_month)
+        self.assertEqual(month_row[1], 9 + (2 if yesterday[:7] == today[:7] else 0))
+
+
 class UpgradeTests(unittest.TestCase):
     def test_existing_database_is_backfilled(self) -> None:
         temp_dir = Path(tempfile.mkdtemp())

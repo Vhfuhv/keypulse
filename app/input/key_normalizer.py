@@ -73,6 +73,7 @@ SPECIAL_KEYS = {
     "scroll_lock": ("ScrollLock", "ScrLk", "function"),
     "pause": ("Pause", "Pause", "function"),
     "menu": ("ContextMenu", "Menu", "function"),
+    "num_lock": ("NumLock", "Num Lock", "function"),
 }
 
 VK_KEYS = {
@@ -113,7 +114,30 @@ VK_KEYS = {
     109: ("NumpadSubtract", "Num -", "numpad"),
     110: ("NumpadDecimal", "Num .", "numpad"),
     111: ("NumpadDivide", "Num /", "numpad"),
+    144: ("NumLock", "Num Lock", "function"),
 }
+
+# Numpad virtual keys are unique, so they win over the translated character
+# (pynput reports Num * as "*", which would otherwise look like Shift+8).
+NUMPAD_VKS = frozenset((*range(96, 108), *range(109, 112)))
+
+# With NumLock off the numpad sends navigation keys. They are told apart from
+# the dedicated navigation cluster by the hook's "extended key" flag, which the
+# dedicated keys carry and the numpad keys do not.
+NUMPAD_NAV_VKS = {
+    45: 96,  # Insert -> Num 0
+    35: 97,  # End -> Num 1
+    40: 98,  # Down -> Num 2
+    34: 99,  # PageDown -> Num 3
+    37: 100,  # Left -> Num 4
+    12: 101,  # Clear -> Num 5
+    39: 102,  # Right -> Num 6
+    36: 103,  # Home -> Num 7
+    38: 104,  # Up -> Num 8
+    33: 105,  # PageUp -> Num 9
+    46: 110,  # Delete -> Num .
+}
+NUMPAD_ENTER = ("NumpadEnter", "Num Enter", "numpad")
 
 for _vk in range(48, 58):
     VK_KEYS[_vk] = (f"Digit{_vk - 48}", str(_vk - 48), "number")
@@ -140,7 +164,23 @@ MODIFIERS = {
 }
 
 
-def normalize_key(key: Any) -> NormalizedKey:
+def normalize_key(key: Any, extended: bool | None = None) -> NormalizedKey:
+    """Map a pynput key to a stable code.
+
+    ``extended`` is the low-level hook's extended-key flag when known (Windows);
+    it separates the numpad from the main Enter key and the navigation cluster.
+    """
+    vk = raw_vk(key)
+    if vk in NUMPAD_VKS:
+        code, label, kind = VK_KEYS[vk]
+        return NormalizedKey(code=code, label=label, kind=kind)
+    if extended is False and vk in NUMPAD_NAV_VKS:
+        code, label, kind = VK_KEYS[NUMPAD_NAV_VKS[vk]]
+        return NormalizedKey(code=code, label=label, kind=kind)
+    if extended is True and vk == 13:
+        code, label, kind = NUMPAD_ENTER
+        return NormalizedKey(code=code, label=label, kind=kind)
+
     char = key if isinstance(key, str) else getattr(key, "char", None)
     if char:
         return _normalize_char(char)

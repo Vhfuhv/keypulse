@@ -4,7 +4,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from app.ui.icons import app_icon
+from app.ui.icons import app_icon, paused_icon
 
 
 class TrayController(QObject):
@@ -58,11 +58,16 @@ class TrayController(QObject):
 
     def set_paused(self, paused: bool) -> None:
         self.pause_action.setText("继续记录" if paused else "暂停记录")
-        self.tray.setIcon(app_icon())
+        self.tray.setIcon(paused_icon() if paused else app_icon())
+        self.tray.setToolTip("KeyPulse · 已暂停记录" if paused else "KeyPulse · 正在记录")
 
     def set_today_stats(self, total: int, top_key: tuple[str, int]) -> None:
         self.total_action.setText(f"今日按键数：{total:,}")
         self.top_action.setText(f"今日最常用：{top_key[0]} ({top_key[1]:,})")
+
+    def notify(self, title: str, message: str, timeout_ms: int = 10_000) -> None:
+        """Windows toast notification from the tray icon."""
+        self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, timeout_ms)
 
     def show_window(self) -> None:
         self.window.show()

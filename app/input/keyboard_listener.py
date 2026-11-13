@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import Lock
-from typing import TYPE_CHECKING
+import time
+from typing import TYPE_CHECKING, Callable
 
 from app.input.combo_tracker import ComboTracker
 from app.input.key_normalizer import normalize_key, raw_vk
@@ -27,7 +28,7 @@ class BufferedCounts:
 
 
 class KeyEventAggregator:
-    def __init__(self, key_state: KeyStateProbe | None = None) -> None:
+    def __init__(self, key_state: KeyStateProbe | None = None, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = Lock()
         self._counts = BufferedCounts()
         self._paused = False
@@ -35,6 +36,21 @@ class KeyEventAggregator:
         # Virtual-key codes currently held down, used to ignore auto-repeat.
         self._down: set[int] = set()
         self.combo_tracker = ComboTracker(key_state)
+        # Continuous-typing session for the break reminder: a pause longer
+        # than ``session_gap`` seconds starts a new session.
+        self._clock = clock
+        self.session_gap = 300.0
+        self._session_start: float | None = None
+        self._last_press: float | None = None
+
+    def activity(self) -> tuple[float | None, float | None]:
+        """``(session_start, last_press)`` on the aggregator's clock."""
+        with self._lock:
+            return self._session_start, self._last_press
+
+    def reset_session(self) -> None:
+        with self._lock:
+            self._session_start = self._last_press = None
 
     @property
     def paused(self) -> bool:
@@ -44,9 +60,9 @@ class KeyEventAggregator:
         with self._lock:
             self._paused = paused
 
-    def handle_press(self, raw_key: object) -> None:
+    def handle_press(self, raw_key: object, extended: bool | None = None) -> None:
         try:
-            key = normalize_key(raw_key)
+            key = normalize_key(raw_key, extended)
             vk = raw_vk(raw_key)
         except Exception:
             return
@@ -58,6 +74,10 @@ class KeyEventAggregator:
                     self.combo_tracker.press(key)
                 return
             minute = current_minute()
+            now = self._clock()
+            if self._last_press is None or now - self._last_press > self.session_gap:
+                self._session_start = now
+            self._last_press = now
             self._counts.keys[(minute, key.code, key.label, key.kind)] += 1
             combo = self.combo_tracker.press(key)
             if combo:
@@ -66,9 +86,9 @@ class KeyEventAggregator:
             if symbol:
                 self._counts.symbols[(minute, symbol)] += 1
 
-    def handle_release(self, raw_key: object) -> None:
+    def handle_release(self, raw_key: object, extended: bool | None = None) -> None:
         try:
-            key = normalize_key(raw_key)
+            key = normalize_key(raw_key, extended)
             vk = raw_vk(raw_key)
         except Exception:
             return
@@ -108,10 +128,18 @@ class KeyEventAggregator:
             self._counts.symbols.update(counts.symbols)
 
 
+LLKHF_EXTENDED = 0x01
+VK_PACKET = 0xE7
+
+
 class KeyboardListener:
     def __init__(self, aggregator: KeyEventAggregator) -> None:
         self.aggregator = aggregator
         self._listener: keyboard.Listener | None = None
+        # pynput hands us the key but not the hook flags. The event filter sees
+        # every raw event first, in the same order the callbacks run, so its
+        # extended-key flags are queued here and matched up by virtual-key code.
+        self._flags: deque[tuple[int, bool]] = deque(maxlen=256)
 
     def start(self) -> None:
         if self._listener:
@@ -119,8 +147,9 @@ class KeyboardListener:
         from pynput import keyboard
 
         self._listener = keyboard.Listener(
-            on_press=self.aggregator.handle_press,
-            on_release=self.aggregator.handle_release,
+            on_press=self._on_press,
+            on_release=self._on_release,
+            win32_event_filter=self._win32_filter,
         )
         self._listener.daemon = True
         self._listener.start()
@@ -129,3 +158,24 @@ class KeyboardListener:
         if self._listener:
             self._listener.stop()
             self._listener = None
+
+    def _win32_filter(self, msg, data) -> bool:
+        if data.vkCode != VK_PACKET:
+            self._flags.append((int(data.vkCode), bool(data.flags & LLKHF_EXTENDED)))
+        return True
+
+    def _extended_for(self, raw_key: object) -> bool | None:
+        vk = raw_vk(raw_key)
+        if vk is None:
+            return None
+        while self._flags:
+            queued_vk, extended = self._flags.popleft()
+            if queued_vk == vk:
+                return extended
+        return None
+
+    def _on_press(self, key, injected: bool = False) -> None:
+        self.aggregator.handle_press(key, self._extended_for(key))
+
+    def _on_release(self, key, injected: bool = False) -> None:
+        self.aggregator.handle_release(key, self._extended_for(key))

@@ -54,11 +54,43 @@ class SingleInstance(QObject):
     def _on_new_connection(self) -> None:
         if self._server is None:
             return
+        activate = False
         while self._server.hasPendingConnections():
             connection = self._server.nextPendingConnection()
+            # Callers say "show" to raise the window or "probe" to just check
+            # that we are alive; anything else (older clients) means show.
+            connection.waitForReadyRead(200)
+            message = bytes(connection.readAll()).strip()
+            activate = activate or message != PROBE
             connection.disconnectFromServer()
             connection.deleteLater()
-        self.activation_requested.emit()
+        if activate:
+            self.activation_requested.emit()
+
+
+SHOW = b"show"
+PROBE = b"probe"
+
+
+def _send(message: bytes) -> bool:
+    socket = QLocalSocket()
+    socket.connectToServer(_server_name())
+    if not socket.waitForConnected(1000):
+        return False
+    socket.write(message)
+    socket.flush()
+    socket.waitForBytesWritten(500)
+    socket.disconnectFromServer()
+    return True
+
+
+def instance_running() -> bool:
+    """True if another KeyPulse of this user is listening, without showing it.
+
+    The lock file alone is not enough: copies that keep their data in
+    different folders (e.g. Store Python vs. the exe) hold different locks.
+    """
+    return _send(PROBE)
 
 
 def notify_running_instance() -> bool:
@@ -69,9 +101,4 @@ def notify_running_instance() -> bool:
             ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
         except (AttributeError, OSError):
             pass
-    socket = QLocalSocket()
-    socket.connectToServer(_server_name())
-    connected = socket.waitForConnected(1000)
-    if connected:
-        socket.disconnectFromServer()
-    return connected
+    return _send(SHOW)

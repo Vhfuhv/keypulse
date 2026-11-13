@@ -172,5 +172,54 @@ class PauseTests(unittest.TestCase):
         self.assertEqual(combo_totals(agg), {"Ctrl+V": 1})
 
 
+class NumpadTests(unittest.TestCase):
+    def press(self, key, extended: bool | None = None) -> dict[str, int]:
+        agg = KeyEventAggregator()
+        agg.handle_press(key, extended)
+        return key_totals(agg)
+
+    def test_numpad_digit_with_numlock_on(self) -> None:
+        # pynput reports no character for VK_NUMPAD1.
+        self.assertEqual(self.press(char_key(None, 97), extended=False), {"Numpad1": 1})
+
+    def test_numpad_operators_are_not_main_keys(self) -> None:
+        # pynput translates these to "*", "+", "-", "/" which look like main-row keys.
+        self.assertEqual(self.press(char_key("*", 106)), {"NumpadMultiply": 1})
+        self.assertEqual(self.press(char_key("+", 107)), {"NumpadAdd": 1})
+        self.assertEqual(self.press(char_key("-", 109)), {"NumpadSubtract": 1})
+        self.assertEqual(self.press(char_key("/", 111), extended=True), {"NumpadDivide": 1})
+
+    def test_numpad_with_numlock_off_is_told_apart_from_navigation(self) -> None:
+        end = special_key("end", 35)
+        self.assertEqual(self.press(end, extended=False), {"Numpad1": 1})
+        self.assertEqual(self.press(end, extended=True), {"End": 1})
+        self.assertEqual(self.press(char_key(None, 12), extended=False), {"Numpad5": 1})
+
+    def test_numpad_enter_uses_extended_flag(self) -> None:
+        enter = special_key("enter", 13)
+        self.assertEqual(self.press(enter, extended=True), {"NumpadEnter": 1})
+        self.assertEqual(self.press(enter, extended=False), {"Enter": 1})
+        self.assertEqual(self.press(enter), {"Enter": 1})
+
+    def test_main_row_keys_unchanged(self) -> None:
+        self.assertEqual(self.press(char_key("8", 56), extended=False), {"Digit8": 1})
+        self.assertEqual(self.press(char_key("-", 189), extended=False), {"Minus": 1})
+
+
+class ListenerFlagTests(unittest.TestCase):
+    def test_flags_are_matched_to_callbacks_in_order(self) -> None:
+        from app.input.keyboard_listener import KeyboardListener
+
+        agg = KeyEventAggregator()
+        listener = KeyboardListener(agg)
+        hook = lambda vk, flags: SimpleNamespace(vkCode=vk, flags=flags)  # noqa: E731
+        # Two hook events arrive before either callback runs.
+        listener._win32_filter(0x100, hook(13, 0x01))  # numpad Enter
+        listener._win32_filter(0x100, hook(35, 0x01))  # navigation End
+        listener._on_press(special_key("enter", 13))
+        listener._on_press(special_key("end", 35))
+        self.assertEqual(key_totals(agg), {"NumpadEnter": 1, "End": 1})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -137,6 +137,25 @@ class DashboardQueryTests(StorageTestCase):
         if yesterday_after[:10] == yesterday_before[:10]:
             self.assertEqual(self.stats.previous_total("today"), 7)
 
+    def test_weekday_hour_grid(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(0, 10), "KeyA", "A", "letter", 5),
+                (minute(0, 10, 30), "KeyB", "B", "letter", 2),
+                (minute(1, 22), "KeyA", "A", "letter", 3),
+            ],
+            [],
+            [],
+        )
+        grid = self.stats.weekday_hour_counts(28)
+        today = datetime.now().weekday()
+        yesterday = (today + 6) % 7
+        self.assertEqual(len(grid), 7)
+        self.assertEqual(grid[today][10], 7)
+        self.assertEqual(grid[yesterday][22], 3)
+        self.assertEqual(sum(map(sum, grid)), 10)
+        self.assertEqual(sum(map(sum, self.stats.weekday_hour_counts(1))), 7)
+
     def test_calendar_month_and_top_day_queries(self) -> None:
         self.repo.add_buffered_counts(
             [

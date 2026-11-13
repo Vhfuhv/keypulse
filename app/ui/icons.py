@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 
-ICON_PATH = Path(__file__).resolve().parents[2] / "icon.png"
+ICON_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2])) / "icon.png"
 
 # Line icons (24x24 viewBox, stroke-based) used across the dashboard.
 LINE_ICONS = {
@@ -46,6 +46,34 @@ LINE_ICONS = {
 def app_icon() -> QIcon:
     """Load the shared application icon used by the window and tray."""
     return QIcon(str(ICON_PATH)) if ICON_PATH.exists() else QIcon()
+
+
+def paused_icon() -> QIcon:
+    """The app icon with an amber pause badge in the bottom-right corner."""
+    base = app_icon()
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not base.isNull():
+            painter.drawPixmap(0, 0, base.pixmap(size, size))
+        badge = size * 0.62
+        rect = QRectF(size - badge, size - badge, badge, badge)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(rect)
+        painter.setBrush(QColor("#F59E0B"))
+        painter.drawEllipse(rect.adjusted(badge * 0.09, badge * 0.09, -badge * 0.09, -badge * 0.09))
+        painter.setBrush(QColor("#FFFFFF"))
+        bar_w, bar_h = badge * 0.14, badge * 0.42
+        cx, cy = rect.center().x(), rect.center().y()
+        painter.drawRect(QRectF(cx - bar_w * 1.6, cy - bar_h / 2, bar_w, bar_h))
+        painter.drawRect(QRectF(cx + bar_w * 0.6, cy - bar_h / 2, bar_w, bar_h))
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
 
 
 def line_pixmap(name: str, color: str | QColor, size: int = 18, stroke: float = 1.8) -> QPixmap:

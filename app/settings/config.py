@@ -28,6 +28,11 @@ class ConfigManager:
             "close_to_tray": True,
             "theme": "system",
             "accent": "#3B6CF6",
+            "keyboard_layout": "87",
+            "autostart_tray_only": True,
+            "break_reminder": True,
+            "break_work_minutes": 50,
+            "break_rest_minutes": 5,
         }
         self.load()
 

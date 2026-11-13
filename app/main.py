@@ -9,8 +9,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.input.key_state import default_key_state
 from app.input.keyboard_listener import KeyEventAggregator, KeyboardListener
+from app.reminder import BreakReminder
+from app.settings import autostart
 from app.settings.config import ConfigManager, app_data_dir
-from app.single_instance import SingleInstance, notify_running_instance
+from app.single_instance import SingleInstance, instance_running, notify_running_instance
 from app.stats.service import StatsService
 from app.storage.database import Database
 from app.storage.repository import StatsRepository
@@ -35,13 +37,17 @@ class KeyPulseController(QObject):
         self.listener = KeyboardListener(self.aggregator)
         self.window = MainWindow(self.config, self.repo, self.stats, self.aggregator)
         self.tray = TrayController(self.window)
+        self.reminder = BreakReminder(self.aggregator, self.config)
 
         self.window.pause_changed.connect(self.tray.set_paused)
         self.window.export_today_requested.connect(self.window.export_today)
         self.window.quit_requested.connect(self.quit)
+        self.window.reminder_settings_changed.connect(self.reminder.apply_settings)
+        self.window.reminder_preview_requested.connect(lambda: self.remind_break(int(self.config.get("break_work_minutes", 50))))
         self.tray.toggle_pause_requested.connect(self.window.toggle_pause)
         self.tray.export_today_requested.connect(self.window.export_today)
         self.tray.quit_requested.connect(self.quit)
+        self.reminder.due.connect(self.remind_break)
 
         self.flush_timer = QTimer(self)
         self.flush_timer.setInterval(10_000)
@@ -51,16 +57,27 @@ class KeyPulseController(QObject):
         self.cleanup_timer.setInterval(60 * 60 * 1000)
         self.cleanup_timer.timeout.connect(self.cleanup)
 
-    def start(self) -> None:
+    def start(self, show_window: bool = True) -> None:
         QApplication.setQuitOnLastWindowClosed(False)
         self.cleanup()
         self.listener.start()
         self.flush_timer.start()
         self.cleanup_timer.start()
-        self.window.show()
+        if show_window:
+            self.window.show()
         self.tray.show()
         self.tray.set_paused(self.aggregator.paused)
         self.update_tray()
+        try:
+            autostart.sync(bool(self.config.get("autostart_tray_only", True)))
+        except OSError:
+            pass
+
+    def remind_break(self, minutes: int) -> None:
+        self.tray.notify(
+            "该休息一下了",
+            f"你已经连续输入约 {minutes} 分钟。起来活动一下，看看远处，让手腕和眼睛放松几分钟吧。",
+        )
 
     def flush(self) -> None:
         counts = self.aggregator.drain()
@@ -120,15 +137,17 @@ def main() -> int:
     font.setPixelSize(13)
     app.setFont(font)
 
+    tray_only = autostart.TRAY_FLAG in sys.argv[1:]
     instance = SingleInstance(app_data_dir() / "keypulse.lock")
-    if not instance.acquire():
-        if not notify_running_instance():
+    if instance_running() or not instance.acquire():
+        # A sign-in launch should never pop up the window of a running copy.
+        if not tray_only and not notify_running_instance():
             QMessageBox.information(None, "KeyPulse", "KeyPulse 已在运行，请在系统托盘中打开。")
         return 0
 
     controller = KeyPulseController(app)
     instance.activation_requested.connect(controller.tray.show_window)
-    controller.start()
+    controller.start(show_window=not tray_only)
     try:
         return app.exec()
     finally:

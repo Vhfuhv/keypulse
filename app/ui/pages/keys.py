@@ -1,23 +1,40 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from app.settings.config import ConfigManager
 from app.stats.service import StatsService
 from app.ui.pages.base import SCOPE_LABELS, Page, merge_by_label
 from app.ui.widgets.common import Card, Segmented, format_count
-from app.ui.widgets.keyboard_heatmap import LAYOUT_87, LAYOUT_CODES, HeatLegend, KeyboardHeatmap
+from app.ui.widgets.keyboard_heatmap import LAYOUTS, HeatLegend, KeyboardHeatmap
 from app.ui.widgets.rank_list import RankList, RankRow
 
 
+LAYOUT_NAMES = {"87": "ANSI 87", "104": "全尺寸 104"}
+
+
 class KeysPage(Page):
-    def __init__(self, stats: StatsService) -> None:
+    def __init__(self, stats: StatsService, config: ConfigManager | None = None) -> None:
         super().__init__()
         self.stats = stats
+        self.config = config
         self.order = "most"
         self.scope = "today"
+        self._unused = 0
+        layout = str(config.get("keyboard_layout", "87")) if config else "87"
+        self.layout_name = layout if layout in LAYOUTS else "87"
 
-        self.heat_card = Card("键盘热力图", "", right=HeatLegend())
-        self.heatmap = KeyboardHeatmap()
+        header = QWidget()
+        header.setObjectName("Transparent")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(16)
+        header_layout.addWidget(HeatLegend())
+        self.layout_switch = Segmented([("87", "87 键"), ("104", "104 键")], self.layout_name, small=True)
+        self.layout_switch.changed.connect(self.set_keyboard_layout)
+        header_layout.addWidget(self.layout_switch)
+        self.heat_card = Card("键盘热力图", "", right=header)
+        self.heatmap = KeyboardHeatmap(self.layout_name)
         self.heat_card.body.addWidget(self.heatmap)
         self.layout_.addWidget(self.heat_card)
 
@@ -58,15 +75,29 @@ class KeysPage(Page):
         self.order_switch.set_value(order)
         self._refresh_keys()
 
+    def set_keyboard_layout(self, name: str) -> None:
+        if name not in LAYOUTS:
+            return
+        self.layout_name = name
+        self.layout_switch.set_value(name)
+        if self.config:
+            self.config.set("keyboard_layout", name)
+        self.heatmap.set_layout(name)
+        self.refresh(self.scope)
+
     def refresh(self, scope: str) -> None:
         self.scope = scope
         label = SCOPE_LABELS[scope]
+        keys = LAYOUTS[self.layout_name]
+        codes = {key.code for key in keys}
         counts = self.stats.heatmap_counts(scope)
         total = sum(counts.values())
-        used = sum(1 for code, count in counts.items() if code in LAYOUT_CODES and count > 0)
-        self.heat_card.set_subtitle(f"ANSI 87 · {label}共 {format_count(total)} 次 · 用到了 {used} 个键")
+        used = sum(1 for code, count in counts.items() if code in codes and count > 0)
+        self.heat_card.set_subtitle(
+            f"{LAYOUT_NAMES[self.layout_name]} · {label}共 {format_count(total)} 次 · 用到了 {used} 个键"
+        )
         self.heatmap.set_counts(counts)
-        self._unused = len(LAYOUT_87) - used
+        self._unused = len(keys) - used
         self._refresh_keys()
         self.combos_list.set_rows([RankRow(name, count, keycaps=True) for name, count in self.stats.top_combos(scope, 8)])
         self.symbols_list.set_rows([
@@ -83,7 +114,6 @@ class KeysPage(Page):
             rows = list(reversed(merged))[:10]
             self.keys_card.set_subtitle("用过但次数最少的 10 个键")
         self.keys_list.set_rows([RankRow(name, count, keycaps=True) for name, count in rows])
-        unused = getattr(self, "_unused", 0)
-        show_note = self.order == "least" and bool(merged) and unused > 0
-        self.unused_note.setText(f"另有 {unused} 个键{label}一次也没按过" if show_note else "")
+        show_note = self.order == "least" and bool(merged) and self._unused > 0
+        self.unused_note.setText(f"另有 {self._unused} 个键{label}一次也没按过" if show_note else "")
         self.unused_note.setVisible(show_note)

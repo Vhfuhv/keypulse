@@ -8,10 +8,12 @@ from app.stats.service import StatsService
 from app.ui.pages.base import WEEKDAYS, Page, day_label, small_unit, weekday_label
 from app.ui.widgets.calendar_heatmap import YearCalendar
 from app.ui.widgets.common import Card, Segmented, format_count
+from app.ui.widgets.punch_card import PunchCard
 from app.ui.widgets.rank_list import RankList, RankRow
 
 
 DAY_RANGES = [("week", "本周"), ("month", "本月"), ("year", "本年")]
+PUNCH_RANGES = [("28", "近 4 周"), ("90", "近 3 个月"), ("year", "本年")]
 
 
 class StatItem(QWidget):
@@ -72,6 +74,14 @@ class AnalysisPage(Page):
         self.calendar_card.body.addWidget(self.calendar)
         self.layout_.addWidget(self.calendar_card)
 
+        self.punch_range = "28"
+        self.punch_switch = Segmented(PUNCH_RANGES, self.punch_range, small=True)
+        self.punch_switch.changed.connect(self._set_punch_range)
+        self.punch_card = Card("输入时段分布", "", right=self.punch_switch)
+        self.punch = PunchCard()
+        self.punch_card.body.addWidget(self.punch)
+        self.layout_.addWidget(self.punch_card)
+
         lists = QHBoxLayout()
         lists.setSpacing(16)
         self.range_switch = Segmented(DAY_RANGES, self.day_range, small=True)
@@ -93,6 +103,22 @@ class AnalysisPage(Page):
     def _set_day_range(self, value: str) -> None:
         self.day_range = value
         self._refresh_days()
+
+    def _set_punch_range(self, value: str) -> None:
+        self.punch_range = value
+        self._refresh_punch()
+
+    def _refresh_punch(self) -> None:
+        days = None if self.punch_range == "year" else int(self.punch_range)
+        self.punch.set_grid(self.stats.weekday_hour_counts(days))
+        caption = dict(PUNCH_RANGES)[self.punch_range]
+        peak = self.punch.peak()
+        if peak:
+            day, hour, _total = peak
+            text = f"{caption} · 最常在{WEEKDAYS[day]} {hour:02d}:00 – {hour + 1:02d}:00 输入"
+        else:
+            text = f"{caption} · 还没有记录"
+        self.punch_card.set_subtitle(text)
 
     def refresh(self, scope: str) -> None:
         today = date.today()
@@ -121,6 +147,7 @@ class AnalysisPage(Page):
                 item.set_value("—")
 
         self._refresh_days()
+        self._refresh_punch()
 
         months = self.stats.month_stats(year)
         best_month = max(months, key=lambda m: m[1])[0] if months else None

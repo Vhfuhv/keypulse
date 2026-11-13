@@ -316,6 +316,30 @@ class StatsService:
             for offset in range(days)
         ]
 
+    def weekday_hour_counts(self, days: int | None = None) -> list[list[int]]:
+        """7×24 grid (Monday first) of key presses summed by weekday and hour.
+
+        ``days`` limits the window to the last N days including today;
+        ``None`` means the current calendar year.
+        """
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = today - timedelta(days=days - 1) if days else today.replace(month=1, day=1)
+        grid = [[0] * 24 for _ in range(7)]
+        for row in self.repo.fetchall(
+            """
+            SELECT CAST(strftime('%w', minute_start) AS INTEGER) AS weekday,
+                   CAST(substr(minute_start, 12, 2) AS INTEGER) AS hour,
+                   SUM(count) AS total
+            FROM minute_totals
+            WHERE minute_start >= ?
+            GROUP BY weekday, hour
+            """,
+            (_fmt(start),),
+        ):
+            # SQLite counts Sunday as 0; the grid starts on Monday.
+            grid[(int(row["weekday"]) + 6) % 7][int(row["hour"])] = int(row["total"])
+        return grid
+
     def previous_total(self, scope: Scope) -> int | None:
         """Total of the previous period up to the same elapsed time.
 

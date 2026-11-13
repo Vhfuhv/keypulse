@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QToolTip
 
 from app.ui.widgets.calendar_heatmap import KEY_LIMITS, heat_level
@@ -18,6 +18,7 @@ class KeyBox:
     y: float
     w: float = 1.0
     h: float = 1.0
+    tip: str = ""  # tooltip name when the printed label is ambiguous
 
 
 def _letters(chars: str, prefix: str = "Key") -> list[tuple[str, str, float]]:
@@ -56,31 +57,57 @@ def _build_layout() -> list[KeyBox]:
 
 LAYOUT_87: list[KeyBox] = _build_layout()
 LAYOUT_CODES = frozenset(key.code for key in LAYOUT_87)
-LAYOUT_W = max(key.x + key.w for key in LAYOUT_87)
-LAYOUT_H = max(key.y + key.h for key in LAYOUT_87)
+
+_NX = 19.0  # numpad block starts half a unit right of the navigation cluster
+NUMPAD_KEYS: list[KeyBox] = [
+    KeyBox("NumLock", "Num", _NX, 1.35, tip="Num Lock"),
+    KeyBox("NumpadDivide", "/", _NX + 1, 1.35, tip="Num /"),
+    KeyBox("NumpadMultiply", "*", _NX + 2, 1.35, tip="Num *"),
+    KeyBox("NumpadSubtract", "-", _NX + 3, 1.35, tip="Num -"),
+    *[KeyBox(f"Numpad{n}", str(n), _NX + i, 2.35, tip=f"Num {n}") for i, n in enumerate((7, 8, 9))],
+    KeyBox("NumpadAdd", "+", _NX + 3, 2.35, 1, 2, tip="Num +"),
+    *[KeyBox(f"Numpad{n}", str(n), _NX + i, 3.35, tip=f"Num {n}") for i, n in enumerate((4, 5, 6))],
+    *[KeyBox(f"Numpad{n}", str(n), _NX + i, 4.35, tip=f"Num {n}") for i, n in enumerate((1, 2, 3))],
+    KeyBox("NumpadEnter", "Enter", _NX + 3, 4.35, 1, 2, tip="Num Enter"),
+    KeyBox("Numpad0", "0", _NX, 5.35, 2, tip="Num 0"),
+    KeyBox("NumpadDecimal", ".", _NX + 2, 5.35, tip="Num ."),
+]
+LAYOUT_104: list[KeyBox] = LAYOUT_87 + NUMPAD_KEYS
+LAYOUTS = {"87": LAYOUT_87, "104": LAYOUT_104}
 RIGHT_SIDE = {"ShiftRight", "ControlRight", "AltRight", "MetaRight"}
+
+
+def layout_size(keys: list[KeyBox]) -> tuple[float, float]:
+    return max(k.x + k.w for k in keys), max(k.y + k.h for k in keys)
 
 
 class KeyboardHeatmap(ThemedWidget):
     PAD = 2.0
 
-    def __init__(self) -> None:
+    def __init__(self, layout: str = "87") -> None:
         super().__init__()
         self.counts: dict[str, int] = {}
         self._hover_code: str | None = None
+        self.keys = LAYOUTS.get(layout, LAYOUT_87)
         self.setMouseTracking(True)
         self.setMinimumWidth(560)
         self._sync_height()
+
+    def set_layout(self, layout: str) -> None:
+        self.keys = LAYOUTS.get(layout, LAYOUT_87)
+        self._hover_code = None
+        self._sync_height()
+        self.update()
 
     def set_counts(self, counts: dict[str, int]) -> None:
         self.counts = {str(code): int(count) for code, count in counts.items()}
         self.update()
 
     def _unit(self) -> float:
-        return self.width() / LAYOUT_W
+        return self.width() / layout_size(self.keys)[0]
 
     def _sync_height(self) -> None:
-        height = int(self._unit() * LAYOUT_H) + 1
+        height = int(self._unit() * layout_size(self.keys)[1]) + 1
         if self.height() != height:
             self.setFixedHeight(height)
 
@@ -97,14 +124,15 @@ class KeyboardHeatmap(ThemedWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         unit = self._unit()
-        top = max((self.counts.get(k.code, 0) for k in LAYOUT_87), default=0)
-        show_counts = unit >= 44
+        top = max((self.counts.get(k.code, 0) for k in self.keys), default=0)
+        show_counts = unit >= 40
+        compact = unit < 54  # narrow keys: 1,606 -> 1.6k
         label_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
         idle_font = pixel_font(self.font(), 12)
         count_font = pixel_font(self.font(), 12)
         radius = max(4.0, min(7.0, unit * 0.13))
 
-        for key in LAYOUT_87:
+        for key in self.keys:
             rect = self._key_rect(key)
             count = self.counts.get(key.code, 0)
             level = heat_level(count, top, KEY_LIMITS)
@@ -122,8 +150,8 @@ class KeyboardHeatmap(ThemedWidget):
                 painter.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1, radius + 1)
 
             painter.setPen(pal.heat_text(level))
-            painter.setFont(label_font if level else idle_font)
-            inner = rect.adjusted(7, 5, -7, -5)
+            painter.setFont(self._fitted(label_font if level else idle_font, key.label, rect.width() - 10))
+            inner = rect.adjusted(6, 5, -6, -5)
             if show_counts:
                 painter.drawText(inner, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, key.label)
                 if count:
@@ -131,12 +159,23 @@ class KeyboardHeatmap(ThemedWidget):
                     color.setAlpha(190)
                     painter.setPen(color)
                     painter.setFont(count_font)
-                    painter.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, compact_count(count))
+                    text = f"{count / 1000:.1f}k".replace(".0k", "k") if compact and count >= 1000 else compact_count(count)
+                    painter.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, text)
             else:
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, key.label)
 
+    @staticmethod
+    def _fitted(font: QFont, text: str, width: float) -> QFont:
+        """Shrink the label font (down to 10px) so long names fit narrow keys."""
+        fitted = QFont(font)
+        size = font.pixelSize()
+        while size > 10 and QFontMetricsF(fitted).horizontalAdvance(text) > width:
+            size -= 1
+            fitted.setPixelSize(size)
+        return fitted
+
     def _key_at(self, x: float, y: float) -> KeyBox | None:
-        for key in LAYOUT_87:
+        for key in self.keys:
             if self._key_rect(key).contains(x, y):
                 return key
         return None
@@ -153,7 +192,7 @@ class KeyboardHeatmap(ThemedWidget):
             side = "（右）" if key.code in RIGHT_SIDE else ""
             QToolTip.showText(
                 self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)),
-                f"{key.label}{side}\n{format_count(count)} 次 · {count / total * 100:.1f}%",
+                f"{key.tip or key.label}{side}\n{format_count(count)} 次 · {count / total * 100:.1f}%",
                 self,
             )
         else:

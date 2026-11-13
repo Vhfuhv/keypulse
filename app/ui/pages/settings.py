@@ -8,11 +8,13 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
+from app.settings import autostart
 from app.settings.config import ConfigManager
 from app.ui.icons import line_icon
 from app.ui.pages.base import SCOPE_LABELS, Page
@@ -22,6 +24,8 @@ from app.ui.widgets.common import ComboBox, Divider, IconLabel, Segmented, Toggl
 
 RETENTION_OPTIONS = [("3 个月", 90), ("6 个月", 180), ("1 年", 365), ("2 年", 730), ("永久保留", 0)]
 THEME_OPTIONS = [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]
+WORK_OPTIONS = [25, 30, 40, 45, 50, 60, 75, 90, 120]
+REST_OPTIONS = [2, 3, 5, 10, 15]
 
 
 class AccentSwatch(QAbstractButton):
@@ -115,6 +119,8 @@ class SettingsPage(Page):
     clear_all_requested = Signal()
     quit_requested = Signal()
     retention_changed = Signal(int)
+    reminder_settings_changed = Signal()
+    reminder_preview_requested = Signal()
 
     def __init__(self, config: ConfigManager) -> None:
         super().__init__()
@@ -144,9 +150,6 @@ class SettingsPage(Page):
         self.auto_start = ToggleSwitch(not bool(config.get("start_paused", False)))
         self.auto_start.toggled.connect(lambda on: config.set("start_paused", not on))
         record.add_row("启动后自动开始记录", "关闭后，软件启动时处于暂停状态", self.auto_start)
-        self.close_to_tray = ToggleSwitch(bool(config.get("close_to_tray", True)))
-        self.close_to_tray.toggled.connect(lambda on: config.set("close_to_tray", on))
-        record.add_row("关闭窗口时最小化到托盘", "在后台继续记录，可从系统托盘重新打开；关闭后点 ✕ 会直接退出", self.close_to_tray)
         self.retention = ComboBox()
         for text, days in RETENTION_OPTIONS:
             self.retention.addItem(text, days)
@@ -155,6 +158,39 @@ class SettingsPage(Page):
         self.retention.currentIndexChanged.connect(lambda _i: self.retention_changed.emit(int(self.retention.currentData())))
         record.add_row("数据保留时长", "超过这个时长的记录会被自动清理", self.retention)
         column.addWidget(record)
+
+        startup = SettingsSection("启动与托盘")
+        self.login_start = ToggleSwitch(autostart.is_enabled())
+        self.login_start.toggled.connect(self._set_login_start)
+        self.login_tray_only = ToggleSwitch(bool(config.get("autostart_tray_only", True)))
+        self.login_tray_only.toggled.connect(self._set_login_tray_only)
+        if autostart.supported():
+            startup.add_row("开机时自动启动", "登录 Windows 后自动运行 KeyPulse，不需要管理员权限", self.login_start)
+            startup.add_row("开机启动时不打开窗口", "只在系统托盘里安静运行，需要时再点托盘图标打开", self.login_tray_only)
+        self.close_to_tray = ToggleSwitch(bool(config.get("close_to_tray", True)))
+        self.close_to_tray.toggled.connect(lambda on: config.set("close_to_tray", on))
+        startup.add_row("关闭窗口时最小化到托盘", "在后台继续记录，可从系统托盘重新打开；关闭后点 ✕ 会直接退出", self.close_to_tray)
+        column.addWidget(startup)
+
+        rest = SettingsSection("休息提醒")
+        self.break_switch = ToggleSwitch(bool(config.get("break_reminder", True)))
+        self.break_switch.toggled.connect(lambda on: self._save_break("break_reminder", on))
+        rest.add_row("连续输入时提醒我休息", "通过系统通知提醒，不会打断正在进行的输入", self.break_switch)
+        self.work_minutes = self._minutes_combo(WORK_OPTIONS, int(config.get("break_work_minutes", 50)))
+        self.work_minutes.currentIndexChanged.connect(
+            lambda _i: self._save_break("break_work_minutes", int(self.work_minutes.currentData()))
+        )
+        rest.add_row("连续输入多久后提醒", "持续输入达到这个时长时发出提醒；继续输入会按同样间隔再次提醒", self.work_minutes)
+        self.rest_minutes = self._minutes_combo(REST_OPTIONS, int(config.get("break_rest_minutes", 5)))
+        self.rest_minutes.currentIndexChanged.connect(
+            lambda _i: self._save_break("break_rest_minutes", int(self.rest_minutes.currentData()))
+        )
+        preview = QPushButton("预览提醒")
+        preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        preview.clicked.connect(self.reminder_preview_requested)
+        rest.add_row("停顿多久算休息过", "中途停下超过这个时长，连续输入时间会重新计算", self.rest_minutes)
+        rest.add_row("试一试", "立即弹出一条提醒，看看效果", preview)
+        column.addWidget(rest)
 
         look = SettingsSection("外观")
         self.theme_switch = Segmented(THEME_OPTIONS, theme().mode)
@@ -264,4 +300,39 @@ class SettingsPage(Page):
         self._sync_theme()
 
     def refresh(self, scope: str) -> None:
-        """Nothing here depends on live statistics."""
+        """Re-read autostart: it can also be changed from Task Manager."""
+        self.login_start.blockSignals(True)
+        self.login_start.setChecked(autostart.is_enabled())
+        self.login_start.blockSignals(False)
+
+    @staticmethod
+    def _minutes_combo(options: list[int], current: int) -> ComboBox:
+        combo = ComboBox()
+        combo.setMinimumWidth(116)
+        for minutes in options:
+            combo.addItem(f"{minutes} 分钟", minutes)
+        index = combo.findData(current)
+        if index < 0:
+            combo.addItem(f"{current} 分钟", current)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+        return combo
+
+    def _save_break(self, key: str, value) -> None:
+        self.config.set(key, value)
+        self.reminder_settings_changed.emit()
+
+    def _set_login_start(self, enabled: bool) -> None:
+        try:
+            autostart.set_enabled(enabled, self.login_tray_only.isChecked())
+        except OSError as exc:
+            QMessageBox.warning(self, "设置失败", f"无法修改开机启动项：{exc}")
+        self.refresh("")
+
+    def _set_login_tray_only(self, tray_only: bool) -> None:
+        self.config.set("autostart_tray_only", tray_only)
+        if autostart.is_enabled():
+            try:
+                autostart.set_enabled(True, tray_only)
+            except OSError as exc:
+                QMessageBox.warning(self, "设置失败", f"无法修改开机启动项：{exc}")

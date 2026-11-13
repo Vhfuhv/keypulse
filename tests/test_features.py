@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from PySide6.QtCore import QCoreApplication
+
+from app.input.keyboard_listener import KeyEventAggregator
+from app.reminder import BreakReminder
+from app.settings import autostart
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeConfig(dict):
+    def get(self, key, default=None):  # noqa: D401 - dict API
+        return super().get(key, default)
+
+    def set(self, key, value) -> None:
+        self[key] = value
+
+
+class BreakReminderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self) -> None:
+        self.clock = FakeClock()
+        self.agg = KeyEventAggregator(clock=self.clock)
+        self.config = FakeConfig(break_reminder=True, break_work_minutes=50, break_rest_minutes=5)
+        self.reminder = BreakReminder(self.agg, self.config, clock=self.clock)
+        self.fired: list[int] = []
+        self.reminder.due.connect(self.fired.append)
+
+    def type_for(self, minutes: int, step: int = 60) -> None:
+        """Press a key every ``step`` seconds, checking like the real timer."""
+        end = self.clock.now + minutes * 60
+        while self.clock.now < end:
+            self.agg.handle_press("a")
+            self.reminder.check()
+            self.clock.now += step
+
+    def test_reminds_after_work_interval_and_repeats(self) -> None:
+        self.type_for(49)
+        self.assertEqual(self.fired, [])
+        self.type_for(2)
+        self.assertEqual(self.fired, [50])
+        self.type_for(50)
+        self.assertEqual(self.fired, [50, 100])
+
+    def test_short_pauses_do_not_reset_but_long_ones_do(self) -> None:
+        self.type_for(30)
+        self.clock.now += 4 * 60  # shorter than the 5-minute rest
+        self.type_for(17)
+        self.assertEqual(len(self.fired), 1)
+
+        self.clock.now += 6 * 60  # a real break
+        self.reminder.check()
+        self.type_for(40)
+        self.assertEqual(len(self.fired), 1)
+
+    def test_paused_or_disabled_never_reminds(self) -> None:
+        self.agg.set_paused(True)
+        self.type_for(60)
+        self.agg.set_paused(False)
+        self.config.set("break_reminder", False)
+        self.reminder.apply_settings()
+        self.type_for(60)
+        self.assertEqual(self.fired, [])
+
+    def test_rest_setting_drives_session_gap(self) -> None:
+        self.config.set("break_rest_minutes", 10)
+        self.reminder.apply_settings()
+        self.assertEqual(self.agg.session_gap, 600)
+
+
+class AutostartCommandTests(unittest.TestCase):
+    def test_source_command_uses_windowless_launcher(self) -> None:
+        command = autostart.launch_command(tray_only=True)
+        self.assertIn("run_keypulse.pyw", command)
+        self.assertTrue(command.endswith(autostart.TRAY_FLAG))
+        self.assertNotIn(autostart.TRAY_FLAG, autostart.launch_command(tray_only=False))
+
+    def test_frozen_command_points_at_exe(self) -> None:
+        import sys
+
+        original = getattr(sys, "frozen", None), sys.executable
+        try:
+            sys.frozen = True
+            sys.executable = r"D:\Apps\KeyPulse.exe"
+            self.assertEqual(autostart.launch_command(tray_only=True), r'"D:\Apps\KeyPulse.exe" --tray')
+        finally:
+            if original[0] is None:
+                del sys.frozen
+            else:
+                sys.frozen = original[0]
+            sys.executable = original[1]
+
+
+if __name__ == "__main__":
+    unittest.main()

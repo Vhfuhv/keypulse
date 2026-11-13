@@ -45,6 +45,8 @@ class MainWindow(QMainWindow):
     pause_changed = Signal(bool)
     export_today_requested = Signal()
     quit_requested = Signal()
+    reminder_settings_changed = Signal()
+    reminder_preview_requested = Signal()
 
     def __init__(
         self,
@@ -81,7 +83,7 @@ class MainWindow(QMainWindow):
 
         self.overview_page = OverviewPage(stats)
         self.analysis_page = AnalysisPage(stats)
-        self.keys_page = KeysPage(stats)
+        self.keys_page = KeysPage(stats, config)
         self.settings_page = SettingsPage(config)
         self.pages: dict[str, Page] = {
             "overview": self.overview_page,
@@ -105,6 +107,8 @@ class MainWindow(QMainWindow):
         self.settings_page.clear_all_requested.connect(self.clear_all)
         self.settings_page.quit_requested.connect(self.quit_requested)
         self.settings_page.retention_changed.connect(self._save_retention)
+        self.settings_page.reminder_settings_changed.connect(self.reminder_settings_changed)
+        self.settings_page.reminder_preview_requested.connect(self.reminder_preview_requested)
 
         theme().changed.connect(self._on_theme_changed)
         self._on_theme_changed()

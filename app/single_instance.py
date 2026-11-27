@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import getpass
+import hashlib
 import sys
 from pathlib import Path
 
@@ -9,12 +10,17 @@ from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 
+ERROR_ALREADY_EXISTS = 183
+
+
 def _server_name() -> str:
     try:
         user = getpass.getuser()
     except Exception:
         user = "default"
-    return f"KeyPulse-{user}"
+    digest = hashlib.sha256(user.encode("utf-8", errors="replace")).hexdigest()[:12]
+    safe = "".join(ch for ch in user if ch.isalnum() or ch in ("-", "_"))[:24] or "user"
+    return f"KeyPulse-{safe}-{digest}"
 
 
 class SingleInstance(QObject):
@@ -33,16 +39,62 @@ class SingleInstance(QObject):
         # Never expire by age; QLockFile still detects locks left by a crashed process.
         self._lock.setStaleLockTime(0)
         self._server: QLocalServer | None = None
+        self._mutex_handle: int | None = None
+
+    def _acquire_mutex(self, name: str) -> bool:
+        if sys.platform != "win32":
+            return True
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            create_mutex = kernel32.CreateMutexW
+            create_mutex.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+            create_mutex.restype = ctypes.c_void_p
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [ctypes.c_void_p]
+            close_handle.restype = ctypes.c_bool
+            handle = create_mutex(None, False, f"Local\\{name}")
+            if not handle:
+                return True  # fallback to file lock + local server
+            if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+                close_handle(handle)
+                return False
+            self._mutex_handle = handle
+            return True
+        except (AttributeError, OSError):
+            return True
+
+    def _release_mutex(self) -> None:
+        if self._mutex_handle is None or sys.platform != "win32":
+            self._mutex_handle = None
+            return
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [ctypes.c_void_p]
+            close_handle.restype = ctypes.c_bool
+            close_handle(self._mutex_handle)
+        except (AttributeError, OSError):
+            pass
+        finally:
+            self._mutex_handle = None
 
     def acquire(self) -> bool:
-        if not self._lock.tryLock(200):
-            return False
         name = _server_name()
+        if not self._acquire_mutex(name):
+            return False
+        if not self._lock.tryLock(200):
+            self._release_mutex()
+            return False
         QLocalServer.removeServer(name)
-        self._server = QLocalServer(self)
-        self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-        self._server.newConnection.connect(self._on_new_connection)
-        self._server.listen(name)
+        server = QLocalServer(self)
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        server.newConnection.connect(self._on_new_connection)
+        if not server.listen(name):
+            server.close()
+            self._lock.unlock()
+            self._release_mutex()
+            return False
+        self._server = server
         return True
 
     def release(self) -> None:
@@ -50,6 +102,7 @@ class SingleInstance(QObject):
             self._server.close()
             self._server = None
         self._lock.unlock()
+        self._release_mutex()
 
     def _on_new_connection(self) -> None:
         if self._server is None:
@@ -98,7 +151,11 @@ def notify_running_instance() -> bool:
     if sys.platform == "win32":
         # The new process owns the foreground; let the running one take it.
         try:
-            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            allow = user32.AllowSetForegroundWindow
+            allow.argtypes = [ctypes.c_uint32]
+            allow.restype = ctypes.c_bool
+            allow(0xFFFFFFFF)  # ASFW_ANY
         except (AttributeError, OSError):
             pass
     return _send(SHOW)

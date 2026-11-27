@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from PySide6.QtCore import QCoreApplication
 
 from app.input.keyboard_listener import KeyEventAggregator
 from app.reminder import BreakReminder
 from app.settings import autostart
+from app.settings.config import ConfigManager
 from app.ui.theme import ACCENT_PRESETS, build_palette, contrast_ratio
 
 
@@ -117,6 +123,76 @@ class AutostartCommandTests(unittest.TestCase):
             else:
                 sys.frozen = original[0]
             sys.executable = original[1]
+
+    def test_non_bytes_startup_approved_does_not_crash(self) -> None:
+        class FakeKey:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            mock.patch.object(autostart.winreg, "OpenKey", return_value=FakeKey()),
+            mock.patch.object(autostart.winreg, "QueryValueEx", return_value=("corrupt-string", 1)),
+        ):
+            self.assertFalse(autostart._disabled_in_task_manager())
+
+    def test_sync_does_not_hijack_existing_valid_exe(self) -> None:
+        import sys
+
+        temp_dir = Path(tempfile.mkdtemp())
+        installed = temp_dir / "installed.exe"
+        portable = temp_dir / "portable.exe"
+        installed.write_bytes(b"exe")
+        portable.write_bytes(b"exe")
+        original = getattr(sys, "frozen", None), sys.executable
+        try:
+            sys.frozen = True
+            sys.executable = str(portable)
+            with (
+                mock.patch.object(autostart, "is_enabled", return_value=True),
+                mock.patch.object(autostart, "registered_command", return_value=f'"{installed}" --tray'),
+                mock.patch.object(autostart.winreg, "CreateKeyEx") as create_key,
+            ):
+                autostart.sync(tray_only=True)
+                create_key.assert_not_called()
+        finally:
+            if original[0] is None:
+                del sys.frozen
+            else:
+                sys.frozen = original[0]
+            sys.executable = original[1]
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+class ConfigManagerTests(unittest.TestCase):
+    def test_corrupt_utf8_config_is_backed_up_and_falls_back(self) -> None:
+        temp_dir = Path(tempfile.mkdtemp())
+        path = temp_dir / "settings.json"
+        try:
+            path.write_bytes(b"\xff\xfe\x00broken")
+            cfg = ConfigManager(path)
+            self.assertEqual(cfg.get("retention_days"), 365)
+            self.assertTrue(list(temp_dir.glob("settings.json.bak.*")))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_invalid_field_types_fall_back_to_defaults(self) -> None:
+        temp_dir = Path(tempfile.mkdtemp())
+        path = temp_dir / "settings.json"
+        try:
+            path.write_text(
+                json.dumps({"retention_days": None, "break_work_minutes": "bad", "close_to_tray": "yes", "theme": "dark"}),
+                encoding="utf-8",
+            )
+            cfg = ConfigManager(path)
+            self.assertEqual(cfg.get("retention_days"), 365)
+            self.assertEqual(cfg.get("break_work_minutes"), 50)
+            self.assertIs(cfg.get("close_to_tray"), True)
+            self.assertEqual(cfg.get("theme"), "dark")
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 class ThemeContrastTests(unittest.TestCase):

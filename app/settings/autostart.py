@@ -56,8 +56,21 @@ def _disabled_in_task_manager() -> bool:
             value, _kind = winreg.QueryValueEx(key, VALUE_NAME)
     except OSError:
         return False
+    if not isinstance(value, (bytes, bytearray)) or not value:
+        return False
     # First byte: 0x02 / 0x06 = enabled, 0x03 / 0x07 = disabled by the user.
-    return bool(value) and value[0] & 0x01 == 0x01
+    return value[0] & 0x01 == 0x01
+
+
+def _command_executable(command: str) -> Path | None:
+    stripped = command.strip()
+    if not stripped:
+        return None
+    if stripped.startswith('"'):
+        end = stripped.find('"', 1)
+        if end > 1:
+            return Path(stripped[1:end])
+    return Path(stripped.split()[0])
 
 
 def is_enabled() -> bool:
@@ -67,7 +80,7 @@ def is_enabled() -> bool:
 def set_enabled(enabled: bool, tray_only: bool = True) -> None:
     if winreg is None:
         return
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
             winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, launch_command(tray_only))
         else:
@@ -84,14 +97,24 @@ def set_enabled(enabled: bool, tray_only: bool = True) -> None:
 
 
 def sync(tray_only: bool) -> None:
-    """Point an existing entry at this exe, e.g. after the exe was moved.
+    """Point an existing entry at this exe only if the previously registered exe is gone.
 
-    Only the packaged exe does this, so running from source for development
-    never steals the autostart entry from an installed copy.
+    Only the packaged exe does this, so running from source for development or
+    testing a temporary portable copy never steals autostart from an installed copy.
     """
     if winreg is None or not getattr(sys, "frozen", False):
         return
+    if not is_enabled():
+        return
     current = registered_command()
-    if current is not None and current != launch_command(tray_only):
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, launch_command(tray_only))
+    if current is None:
+        return
+    desired = launch_command(tray_only)
+    if current == desired:
+        return
+    registered_exe = _command_executable(current)
+    # Keep the existing autostart intact if its target still exists at another path.
+    if registered_exe is not None and registered_exe.exists() and registered_exe.resolve() != Path(sys.executable).resolve():
+        return
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, desired)

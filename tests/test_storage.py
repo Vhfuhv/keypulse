@@ -263,6 +263,50 @@ class DashboardQueryTests(StorageTestCase):
         self.repo.clear_all()
         self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM hourly_totals").fetchone()[0], 0)
 
+    def test_kpm_distribution_streaks_years_and_day_detail(self) -> None:
+        from datetime import date
+
+        self.repo.add_buffered_counts(
+            [
+                ("2025-12-30 10:00:00", "KeyA", "A", "letter", 20),   # <40
+                ("2025-12-31 10:00:00", "KeyA", "A", "letter", 80),   # 40-120
+                ("2026-01-01 09:00:00", "KeyA", "A", "letter", 160),  # 120-240
+                ("2026-01-01 09:01:00", "KeyB", "B", "letter", 280),  # >=240
+                ("2026-01-01 14:00:00", "Space", "Space", "function", 50),
+            ],
+            [("2026-01-01 09:00:00", "Ctrl+C", 6)],
+            [],
+        )
+        years = self.stats.available_years(now=datetime(2026, 1, 2, 9, 0, 0))
+        self.assertEqual(years, [2026, 2025])
+
+        # Cross-year streak: Dec 30, Dec 31, Jan 1 -> 3 days; on Jan 2 before typing, streak still holds at 3!
+        records = self.stats.streaks_and_records(today=date(2026, 1, 2))
+        self.assertEqual(records["current_streak"], 3)
+        self.assertEqual(records["longest_streak"], 3)
+        self.assertEqual(records["best_day"], ("2026-01-01", 490))
+        self.assertEqual(records["best_minute"], ("2026-01-01 09:01:00", 280))
+
+        # On Jan 3 without typing on Jan 2, current streak resets to 0 while longest stays 3.
+        records_broken = self.stats.streaks_and_records(today=date(2026, 1, 3))
+        self.assertEqual(records_broken["current_streak"], 0)
+        self.assertEqual(records_broken["longest_streak"], 3)
+
+        kpm_2026 = dict(self.stats.kpm_distribution("year", year=2026))
+        self.assertEqual(kpm_2026["轻度 (<40/分)"], 0)
+        self.assertEqual(kpm_2026["匀速 (40–120/分)"], 1)
+        self.assertEqual(kpm_2026["高速 (120–240/分)"], 1)
+        self.assertEqual(kpm_2026["爆发 (>240/分)"], 1)
+
+        detail = self.stats.day_detail(date(2026, 1, 1))
+        self.assertEqual(detail["total"], 490)
+        self.assertEqual(detail["active_minutes"], 3)
+        self.assertEqual(detail["peak_minute"], ("2026-01-01 09:01:00", 280))
+        hourly = dict(detail["hourly"])
+        self.assertEqual((hourly["09:00"], hourly["14:00"]), (440, 50))
+        self.assertEqual(detail["top_keys"][0], ("B", 280))
+        self.assertEqual(detail["top_combos"], [("Ctrl+C", 6)])
+
 
 class UpgradeTests(unittest.TestCase):
     def test_existing_database_is_backfilled(self) -> None:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QToolTip
 
@@ -40,6 +40,8 @@ def calendar_weeks(year: int) -> int:
 
 class YearCalendar(ThemedWidget):
     """GitHub-style grid: one cell per day, one column per week."""
+
+    day_clicked = Signal(object)  # datetime.date
 
     LEFT = 26
     RIGHT = 2
@@ -168,26 +170,31 @@ class YearCalendar(ThemedWidget):
         painter.setPen(pal.c("muted"))
         painter.drawText(QRectF(x + 6 * 18 + 2, footer_y, 30, 16), Qt.AlignmentFlag.AlignVCenter, "多")
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        pos = event.position()
+    def _day_at(self, pos) -> date | None:
         cell = self._cell()
         weeks = self._weeks()
         week = int((pos.x() - self.LEFT) // (cell + self.GAP))
         weekday = int((pos.y() - self.TOP) // (cell + self.GAP))
-        hovered: date | None = None
         if 0 <= week < weeks and 0 <= weekday < 7 and self._cell_rect(week, weekday).contains(pos):
             day = self._start() + timedelta(days=week * 7 + weekday)
             if day.year == self.year:
-                hovered = day
+                return day
+        return None
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        hovered = self._day_at(pos)
         if hovered != self._hover_day:
             self._hover_day = hovered
             self.update()
+        clickable = hovered is not None and hovered <= self.today
+        self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.ArrowCursor)
         if hovered is not None:
             if hovered > self.today:
                 value = "—"
             else:
                 count = self.counts.get(hovered.isoformat(), 0)
-                value = f"{format_count(count)} 次" if count else "无记录"
+                value = f"{format_count(count)} 次 · 点击查看详情" if count else "无记录 · 点击查看"
             QToolTip.showText(
                 self.mapToGlobal(pos.toPoint() + QPoint(14, 16)),
                 f"{hovered.month}月{hovered.day}日 {WEEKDAYS[hovered.weekday()]}\n{value}",
@@ -196,9 +203,17 @@ class YearCalendar(ThemedWidget):
             return
         QToolTip.hideText()
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            clicked = self._day_at(event.position())
+            if clicked is not None and clicked <= self.today:
+                self.day_clicked.emit(clicked)
+        super().mousePressEvent(event)
+
     def leaveEvent(self, event) -> None:  # noqa: N802
         if self._hover_day is not None:
             self._hover_day = None
             self.update()
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         QToolTip.hideText()
         super().leaveEvent(event)

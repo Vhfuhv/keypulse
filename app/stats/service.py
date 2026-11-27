@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from app.storage.repository import StatsRepository
@@ -31,6 +31,7 @@ KIND_DELETE = "删除"
 KIND_MODIFIER = "修饰键"
 KIND_OTHER = "符号 · 导航 · 功能键"
 KIND_CATEGORIES = (KIND_LETTER, KIND_SPACE, KIND_NUMBER, KIND_DELETE, KIND_MODIFIER, KIND_OTHER)
+KPM_TIERS = ("轻度 (<40/分)", "匀速 (40–120/分)", "高速 (120–240/分)", "爆发 (>240/分)")
 
 
 class StatsService:
@@ -453,6 +454,184 @@ class StatsService:
     def first_record_day(self) -> str | None:
         row = self.repo.fetchall("SELECT MIN(day) FROM daily_key_counts WHERE count > 0")
         return row[0][0] if row and row[0][0] else None
+
+    def available_years(self, now: datetime | None = None) -> list[int]:
+        """Recorded calendar years (descending), always including the current year."""
+        current = (now or datetime.now()).year
+        years = {current}
+        for row in self.repo.fetchall(
+            "SELECT DISTINCT substr(day, 1, 4) AS y FROM daily_key_counts WHERE count > 0"
+        ):
+            if row["y"] and str(row["y"]).isdigit():
+                years.add(int(row["y"]))
+        return sorted(years, reverse=True)
+
+    def streaks_and_records(self, today: date | None = None) -> dict:
+        """All-time current/longest typing streaks and personal records."""
+        today = today or date.today()
+        rows = self.repo.fetchall(
+            """
+            SELECT day, SUM(count) AS total
+            FROM daily_key_counts
+            WHERE count > 0
+            GROUP BY day
+            HAVING total > 0
+            ORDER BY day ASC
+            """
+        )
+        days: list[date] = []
+        best_day: tuple[str, int] | None = None
+        for row in rows:
+            day_str = str(row["day"])
+            total = int(row["total"])
+            days.append(date.fromisoformat(day_str))
+            if best_day is None or total > best_day[1] or (total == best_day[1] and day_str > best_day[0]):
+                best_day = (day_str, total)
+
+        longest = 0
+        run = 0
+        prev: date | None = None
+        for d in days:
+            run = run + 1 if prev is not None and d - prev == timedelta(days=1) else 1
+            if run > longest:
+                longest = run
+            prev = d
+
+        day_set = set(days)
+        anchor = today if today in day_set else (today - timedelta(days=1) if (today - timedelta(days=1)) in day_set else None)
+        current = 0
+        while anchor is not None and anchor in day_set:
+            current += 1
+            anchor -= timedelta(days=1)
+
+        peak_rows = self.repo.fetchall(
+            """
+            SELECT minute_start, count
+            FROM minute_totals
+            WHERE count > 0
+            ORDER BY count DESC, minute_start ASC
+            LIMIT 1
+            """
+        )
+        best_minute = (str(peak_rows[0]["minute_start"]), int(peak_rows[0]["count"])) if peak_rows else None
+        return {
+            "current_streak": current,
+            "longest_streak": longest,
+            "best_day": best_day,
+            "best_minute": best_minute,
+        }
+
+    def kpm_distribution(
+        self,
+        mode: str = "year",
+        year: int | None = None,
+        now: datetime | None = None,
+    ) -> list[tuple[str, int]]:
+        """Bucket active minutes into four KPM speed tiers."""
+        now = now or datetime.now()
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        tomorrow_start = today_start + timedelta(days=1)
+        if mode == "today":
+            period = Period(_fmt(today_start), _fmt(tomorrow_start))
+        elif mode == "year":
+            target_year = year or now.year
+            period = Period(f"{target_year:04d}-01-01 00:00:00", f"{target_year + 1:04d}-01-01 00:00:00")
+        else:
+            days = max(1, int(mode)) if str(mode).isdigit() else 28
+            period = Period(_fmt(today_start - timedelta(days=days - 1)), _fmt(tomorrow_start))
+
+        buckets = [0, 0, 0, 0]
+        for row in self.repo.fetchall(
+            f"""
+            SELECT CASE
+                       WHEN count < 40 THEN 0
+                       WHEN count < 120 THEN 1
+                       WHEN count < 240 THEN 2
+                       ELSE 3
+                   END AS tier,
+                   COUNT(*) AS minutes
+            FROM minute_totals {_where(period, MINUTE, 'count > 0')}
+            GROUP BY tier
+            """,
+            _params(period, MINUTE),
+        ):
+            buckets[int(row["tier"])] = int(row["minutes"])
+        return list(zip(KPM_TIERS, buckets))
+
+    def day_detail(self, target_day: date) -> dict:
+        """Full 24-hour breakdown and top keys/combos for one calendar day."""
+        day_str = target_day.isoformat()
+        next_str = (target_day + timedelta(days=1)).isoformat()
+        start_min = f"{day_str} 00:00:00"
+        end_min = f"{next_str} 00:00:00"
+        total = self._scalar(
+            "SELECT COALESCE(SUM(count), 0) FROM daily_key_counts WHERE day = ? AND count > 0",
+            (day_str,),
+        )
+        active_minutes = self._scalar(
+            "SELECT COUNT(*) FROM minute_totals WHERE minute_start >= ? AND minute_start < ? AND count > 0",
+            (start_min, end_min),
+        )
+        peak = self.repo.fetchall(
+            """
+            SELECT minute_start, count
+            FROM minute_totals
+            WHERE minute_start >= ? AND minute_start < ? AND count > 0
+            ORDER BY count DESC, minute_start ASC
+            LIMIT 1
+            """,
+            (start_min, end_min),
+        )
+        hour_map = {
+            row["hour"]: int(row["total"])
+            for row in self.repo.fetchall(
+                """
+                SELECT substr(hour_start, 12, 2) AS hour, SUM(count) AS total
+                FROM hourly_totals
+                WHERE hour_start >= ? AND hour_start < ? AND count > 0
+                GROUP BY hour
+                """,
+                (start_min, end_min),
+            )
+        }
+        hourly = [(f"{h:02d}:00", hour_map.get(f"{h:02d}", 0)) for h in range(24)]
+        top_keys = [
+            (row["key_label"], int(row["total"]))
+            for row in self.repo.fetchall(
+                """
+                SELECT key_label, SUM(count) AS total
+                FROM daily_key_counts
+                WHERE day = ? AND count > 0
+                GROUP BY key_label
+                ORDER BY total DESC, key_label ASC
+                LIMIT 5
+                """,
+                (day_str,),
+            )
+        ]
+        top_combos = [
+            (row["combo_name"], int(row["total"]))
+            for row in self.repo.fetchall(
+                """
+                SELECT combo_name, SUM(count) AS total
+                FROM daily_combo_counts
+                WHERE day = ? AND count > 0
+                GROUP BY combo_name
+                ORDER BY total DESC, combo_name ASC
+                LIMIT 5
+                """,
+                (day_str,),
+            )
+        ]
+        return {
+            "day": target_day,
+            "total": total,
+            "active_minutes": active_minutes,
+            "peak_minute": (str(peak[0]["minute_start"]), int(peak[0]["count"])) if peak else ("-", 0),
+            "hourly": hourly,
+            "top_keys": top_keys,
+            "top_combos": top_combos,
+        }
 
     def top_day_dates(self, scope: Scope, limit: int = 8, now: datetime | None = None) -> list[tuple[datetime, int]]:
         """Like ``top_days`` but returns real dates so the UI can format them."""

@@ -22,8 +22,9 @@ class CompositionBar(ThemedWidget):
     BAR_H = 12
     LEGEND_TOP = 28
 
-    def __init__(self) -> None:
+    def __init__(self, unit: str = "次") -> None:
         super().__init__()
+        self.unit = unit
         self.items: list[tuple[str, int]] = []
         self._segments: list[tuple[QRectF, int]] = []
         self.setMouseTracking(True)
@@ -83,7 +84,7 @@ class CompositionBar(ThemedWidget):
             painter.drawText(QRectF(x, y + 18, col_w, 26), Qt.AlignmentFlag.AlignVCenter, f"{share:.1f}%")
             painter.setFont(name_font)
             painter.setPen(pal.c("muted"))
-            painter.drawText(QRectF(x, y + 44, col_w, 16), Qt.AlignmentFlag.AlignVCenter, f"{format_count(count)} 次")
+            painter.drawText(QRectF(x, y + 44, col_w, 16), Qt.AlignmentFlag.AlignVCenter, f"{format_count(count)} {self.unit}")
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
@@ -93,7 +94,7 @@ class CompositionBar(ThemedWidget):
                 name, count = self.items[index]
                 QToolTip.showText(
                     self.mapToGlobal(pos.toPoint() + QPoint(14, 16)),
-                    f"{name}\n{count / total * 100:.1f}% · {format_count(count)} 次",
+                    f"{name}\n{count / total * 100:.1f}% · {format_count(count)} {self.unit}",
                     self,
                 )
                 return

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QToolTip
 
@@ -31,16 +31,25 @@ class RankRow:
 class RankList(ThemedWidget):
     """Ranking rows: number or badge, label, proportional bar, value."""
 
+    row_clicked = Signal(int)
+
     ROW_H = 34
     RANK_W = 22
     VALUE_W = 64
     GAP = 12
 
-    def __init__(self, label_width: int = 96, badges: bool = False, empty_text: str = "暂无数据") -> None:
+    def __init__(
+        self,
+        label_width: int = 96,
+        badges: bool = False,
+        empty_text: str = "暂无数据",
+        clickable: bool = False,
+    ) -> None:
         super().__init__()
         self.label_width = label_width
         self.badges = badges
         self.empty_text = empty_text
+        self.clickable = clickable
         self.rows: list[RankRow] = []
         self._hover = -1
         self.setMouseTracking(True)
@@ -170,19 +179,31 @@ class RankList(ThemedWidget):
         if index != self._hover:
             self._hover = index
             self.update()
+        if self.clickable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if index >= 0 else Qt.CursorShape.ArrowCursor)
         if index >= 0:
             row = self.rows[index]
             title = row.tip or (f"{row.label} {row.sub}".strip())
+            hint = "\n点击查看当天详情" if self.clickable else ""
             QToolTip.showText(
                 self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)),
-                f"{title}\n{format_count(row.value)} 次",
+                f"{title}\n{format_count(row.value)} 次{hint}",
                 self,
             )
         else:
             QToolTip.hideText()
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if self.clickable and event.button() == Qt.MouseButton.LeftButton:
+            index = int(event.position().y() // self.ROW_H)
+            if 0 <= index < len(self.rows):
+                self.row_clicked.emit(index)
+        super().mousePressEvent(event)
+
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover = -1
+        if self.clickable:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         QToolTip.hideText()
         self.update()
         super().leaveEvent(event)

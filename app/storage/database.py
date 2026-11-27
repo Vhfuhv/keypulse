@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import tempfile
+import threading
+from datetime import datetime
 from pathlib import Path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-
 CREATE TABLE IF NOT EXISTS key_counts (
     minute_start TEXT NOT NULL,
     key_code TEXT NOT NULL,
@@ -72,26 +73,134 @@ REDUNDANT_INDEXES = (
 )
 
 
+def _open_connection(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA cache_size = -16000")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _quarantine_corrupt_db(path: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(f"{path.stem}.corrupt.{stamp}{path.suffix}")
+    counter = 1
+    while backup.exists():
+        backup = path.with_name(f"{path.stem}.corrupt.{stamp}-{counter}{path.suffix}")
+        counter += 1
+    if path.exists():
+        os.replace(path, backup)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.exists():
+            try:
+                os.replace(sidecar, Path(f"{backup}{suffix}"))
+            except OSError:
+                pass
+    return backup
+
+
+def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
+    if isinstance(exc, sqlite3.OperationalError):
+        msg = str(exc).lower()
+        return any(token in msg for token in ("malformed", "not a database", "corrupt", "file is encrypted"))
+    return True
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        legacy_changed = migrate_legacy_key_codes(self.conn)
-        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version < 1 or legacy_changed:
-            rebuild_rollups(self.conn)
-        if version < 1:
-            for index_name in REDUNDANT_INDEXES:
-                self.conn.execute(f"DROP INDEX IF EXISTS {index_name}")
-        if version < SCHEMA_VERSION:
-            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        self.conn.commit()
+        self.lock = threading.RLock()
+        self.recovered_from: Path | None = None
+        self.conn = self._open_or_recover(path)
+        self._initialize()
+
+    def _open_or_recover(self, path: Path) -> sqlite3.Connection:
+        existed = path.exists() and path.stat().st_size > 0
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = _open_connection(path)
+            if existed:
+                row = conn.execute("PRAGMA quick_check(1)").fetchone()
+                if not row or str(row[0]).lower() != "ok":
+                    raise sqlite3.DatabaseError(f"quick_check failed: {row[0] if row else 'empty'}")
+            return conn
+        except sqlite3.DatabaseError as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if not _is_corruption_error(exc):
+                raise
+            self.recovered_from = _quarantine_corrupt_db(path)
+            return _open_connection(path)
+
+    def _initialize(self) -> None:
+        with self.lock:
+            is_empty = not self.conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            if is_empty:
+                self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+            self.conn.executescript(SCHEMA)
+
+            version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
+            if version < SCHEMA_VERSION:
+                with self.conn:
+                    legacy_changed = migrate_legacy_key_codes(self.conn)
+                    if version < 1 or legacy_changed:
+                        rebuild_rollups(self.conn)
+                    if version < 1:
+                        for index_name in REDUNDANT_INDEXES:
+                            self.conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+                    self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def backup_to(self, target: Path) -> None:
+        """Create a consistent WAL-safe backup via SQLite's Online Backup API."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".keypulse-backup-", suffix=".sqlite3", dir=target.parent)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with self.lock:
+                dst = sqlite3.connect(tmp_path)
+                try:
+                    self.conn.backup(dst)
+                finally:
+                    dst.close()
+            os.replace(tmp_path, target)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    def reclaim_space(self, full: bool = False) -> None:
+        with self.lock:
+            self.conn.commit()
+            if full:
+                self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                self.conn.execute("VACUUM")
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            else:
+                self.conn.execute("PRAGMA incremental_vacuum(256)")
+                self.conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
 
     def close(self) -> None:
-        self.conn.close()
+        with self.lock:
+            try:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            self.conn.close()
 
 
 def rebuild_rollups(conn: sqlite3.Connection) -> None:
@@ -133,6 +242,7 @@ def rebuild_rollups(conn: sqlite3.Connection) -> None:
 
 
 LEGACY_VK_MAPPINGS = {
+    "<96>": ("Numpad0", "Num 0", "numpad"),
     "<97>": ("Numpad1", "Num 1", "numpad"),
     "<98>": ("Numpad2", "Num 2", "numpad"),
     "<99>": ("Numpad3", "Num 3", "numpad"),
@@ -149,89 +259,76 @@ LEGACY_VK_MAPPINGS = {
     "<111>": ("NumpadDivide", "Num /", "numpad"),
 }
 
+LEGACY_KEY_CODE_MAP = {
+    **LEGACY_VK_MAPPINGS,
+    **{
+        f"Char{index:04X}": (f"Key{chr(ord('A') + index - 1)}", chr(ord("A") + index - 1), "letter")
+        for index in range(1, 27)
+    },
+}
+
 
 def migrate_legacy_key_codes(conn: sqlite3.Connection) -> bool:
-    """Rewrite key codes produced by older versions. Return True if rows changed."""
-    changed = False
-    for old_code, (new_code, label, kind) in LEGACY_VK_MAPPINGS.items():
-        rows = list(
-            conn.execute(
-                """
-                SELECT minute_start, count
-                FROM key_counts
-                WHERE key_code = ?
-                """,
-                (old_code,),
-            )
+    """Rewrite key codes produced by older versions in a single scan. Return True if rows changed."""
+    old_codes = tuple(LEGACY_KEY_CODE_MAP)
+    placeholders = ",".join("?" for _ in old_codes)
+    rows = conn.execute(
+        f"""
+        SELECT minute_start, key_code, count
+        FROM key_counts
+        WHERE key_code IN ({placeholders})
+        """,
+        old_codes,
+    ).fetchall()
+    changed = bool(rows)
+    if rows:
+        merged = [
+            (minute_start, *LEGACY_KEY_CODE_MAP[old_code], count)
+            for minute_start, old_code, count in rows
+        ]
+        conn.executemany(
+            """
+            INSERT INTO key_counts (minute_start, key_code, key_label, key_type, count)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(minute_start, key_code)
+            DO UPDATE SET count = count + excluded.count,
+                          key_label = excluded.key_label,
+                          key_type = excluded.key_type
+            """,
+            merged,
         )
-        changed = changed or bool(rows)
-        for minute_start, count in rows:
-            conn.execute(
-                """
-                INSERT INTO key_counts (minute_start, key_code, key_label, key_type, count)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(minute_start, key_code)
-                DO UPDATE SET count = count + excluded.count,
-                              key_label = excluded.key_label,
-                              key_type = excluded.key_type
-                """,
-                (minute_start, new_code, label, kind, count),
-            )
-        conn.execute("DELETE FROM key_counts WHERE key_code = ?", (old_code,))
-
-    for index in range(1, 27):
-        old_code = f"Char{index:04X}"
-        letter = chr(ord("A") + index - 1)
-        rows = list(
-            conn.execute(
-                """
-                SELECT minute_start, count
-                FROM key_counts
-                WHERE key_code = ?
-                """,
-                (old_code,),
-            )
-        )
-        changed = changed or bool(rows)
-        for minute_start, count in rows:
-            conn.execute(
-                """
-                INSERT INTO key_counts (minute_start, key_code, key_label, key_type, count)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(minute_start, key_code)
-                DO UPDATE SET count = count + excluded.count,
-                              key_label = excluded.key_label,
-                              key_type = excluded.key_type
-                """,
-                (minute_start, f"Key{letter}", letter, "letter", count),
-            )
-        conn.execute("DELETE FROM key_counts WHERE key_code = ?", (old_code,))
+        conn.execute(f"DELETE FROM key_counts WHERE key_code IN ({placeholders})", old_codes)
 
     return migrate_legacy_combo_names(conn) or changed
 
 
 def migrate_legacy_combo_names(conn: sqlite3.Connection) -> bool:
-    changed = False
-    rows = list(conn.execute("SELECT minute_start, combo_name, count FROM combo_counts"))
-    for minute_start, combo_name, count in rows:
+    updates: list[tuple[str, str, str, int]] = []
+    for minute_start, combo_name, count in conn.execute(
+        "SELECT minute_start, combo_name, count FROM combo_counts"
+    ):
         new_name = _normalize_combo_name(combo_name)
-        if new_name == combo_name:
-            continue
-        changed = True
-        conn.execute(
-            """
-            INSERT INTO combo_counts (minute_start, combo_name, count)
-            VALUES (?, ?, ?)
-            ON CONFLICT(minute_start, combo_name)
-            DO UPDATE SET count = count + excluded.count
-            """,
-            (minute_start, new_name, count),
-        )
-        conn.execute(
-            "DELETE FROM combo_counts WHERE minute_start = ? AND combo_name = ?",
-            (minute_start, combo_name),
-        )
-    return changed
+        if new_name != combo_name:
+            updates.append((minute_start, combo_name, new_name, count))
+    if not updates:
+        return False
+    conn.executemany(
+        """
+        INSERT INTO combo_counts (minute_start, combo_name, count)
+        VALUES (?, ?, ?)
+        ON CONFLICT(minute_start, combo_name)
+        DO UPDATE SET count = count + excluded.count
+        """,
+        [(minute_start, new_name, count) for minute_start, _old, new_name, count in updates],
+    )
+    conn.executemany(
+        "DELETE FROM combo_counts WHERE minute_start = ? AND combo_name = ?",
+        [(minute_start, old_name) for minute_start, old_name, _new, _count in updates],
+    )
+    return True
+
+
+_CONTROL_COMBO_LABELS = {27: "[", 28: "\\", 29: "]"}
 
 
 def _normalize_combo_name(combo_name: str) -> str:
@@ -241,6 +338,9 @@ def _normalize_combo_name(combo_name: str) -> str:
     for part in parts:
         if len(part) == 1 and 1 <= ord(part) <= 26:
             normalized.append(chr(ord("A") + ord(part) - 1))
+            changed = True
+        elif len(part) == 1 and ord(part) in _CONTROL_COMBO_LABELS:
+            normalized.append(_CONTROL_COMBO_LABELS[ord(part)])
             changed = True
         else:
             normalized.append(part)

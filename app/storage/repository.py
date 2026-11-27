@@ -2,19 +2,142 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import sqlite3
+import tempfile
+import threading
 from collections import Counter
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
+
+from app.storage.database import rebuild_rollups
 
 
 MINUTE_TABLES = ("key_counts", "combo_counts", "symbol_counts", "minute_totals")
 DAILY_TABLES = ("daily_key_counts", "daily_combo_counts", "daily_symbol_counts")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """Prevent spreadsheet apps (Excel) from evaluating symbol cells as formulas."""
+    if isinstance(value, str) and value and value[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
+def _iter_export_rows(conn: sqlite3.Connection, start: str | None, end: str | None) -> Iterator[tuple]:
+    where, params = _where_period(start, end)
+    for row in conn.execute(
+        f"""
+        SELECT minute_start, key_code, key_label, key_type, count
+        FROM key_counts {where}
+        ORDER BY minute_start
+        """,
+        params,
+    ):
+        yield ("key_counts", row[0], row[1], row[2], row[3], row[4])
+    for row in conn.execute(
+        f"""
+        SELECT minute_start, combo_name, count
+        FROM combo_counts {where}
+        ORDER BY minute_start
+        """,
+        params,
+    ):
+        yield ("combo_counts", row[0], row[1], "", "combo", row[2])
+    for row in conn.execute(
+        f"""
+        SELECT minute_start, symbol, count
+        FROM symbol_counts {where}
+        ORDER BY minute_start
+        """,
+        params,
+    ):
+        yield ("symbol_counts", row[0], row[1], row[1], "symbol", row[2])
+
+
+def _atomic_write(path: Path, writer_fn) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".keypulse-export-", suffix=path.suffix or ".tmp", dir=path.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        writer_fn(tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def export_csv_from_connection(
+    conn: sqlite3.Connection,
+    path: Path,
+    start: str | None,
+    end: str | None,
+) -> None:
+    def _write(tmp_path: Path) -> None:
+        with tmp_path.open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["table", "minute_start", "name", "label", "type", "count"])
+            for table, minute, name, label, kind, count in _iter_export_rows(conn, start, end):
+                writer.writerow([table, minute, _csv_safe(name), _csv_safe(label), _csv_safe(kind), count])
+
+    _atomic_write(path, _write)
+
+
+def export_json_from_connection(
+    conn: sqlite3.Connection,
+    path: Path,
+    start: str | None,
+    end: str | None,
+) -> None:
+    def _write(tmp_path: Path) -> None:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as file:
+            file.write("[")
+            first = True
+            for table, minute, name, label, kind, count in _iter_export_rows(conn, start, end):
+                item = {
+                    "table": table,
+                    "minute_start": minute,
+                    "name": name,
+                    "label": label,
+                    "type": kind,
+                    "count": count,
+                }
+                file.write("\n  " if first else ",\n  ")
+                file.write(json.dumps(item, ensure_ascii=False))
+                first = False
+            file.write("\n]\n" if not first else "]\n")
+
+    _atomic_write(path, _write)
+
+
+def export_from_db_path(
+    db_path: Path,
+    kind: str,
+    target: Path,
+    start: str | None,
+    end: str | None,
+) -> None:
+    """Run a streaming export using an independent read-only connection."""
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        if kind == "json":
+            export_json_from_connection(conn, target, start, end)
+        else:
+            export_csv_from_connection(conn, target, start, end)
+    finally:
+        conn.close()
 
 
 class StatsRepository:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock | None = None) -> None:
         self.conn = conn
+        self._lock = lock or threading.RLock()
 
     def add_buffered_counts(
         self,
@@ -25,11 +148,12 @@ class StatsRepository:
         key_rows = list(key_rows)
         combo_rows = list(combo_rows)
         symbol_rows = list(symbol_rows)
-        with self.conn:
-            self._add_key_counts_no_commit(key_rows)
-            self._add_combo_counts_no_commit(combo_rows)
-            self._add_symbol_counts_no_commit(symbol_rows)
-            self._add_rollups_no_commit(key_rows, combo_rows, symbol_rows)
+        with self._lock:
+            with self.conn:
+                self._add_key_counts_no_commit(key_rows)
+                self._add_combo_counts_no_commit(combo_rows)
+                self._add_symbol_counts_no_commit(symbol_rows)
+                self._add_rollups_no_commit(key_rows, combo_rows, symbol_rows)
 
     def _add_key_counts_no_commit(self, rows: list[tuple[str, str, str, str, int]]) -> None:
         if not rows:
@@ -136,87 +260,110 @@ class StatsRepository:
             )
 
     def fetchall(self, query: str, params: tuple = ()) -> list[sqlite3.Row]:
-        return list(self.conn.execute(query, params))
+        with self._lock:
+            return list(self.conn.execute(query, params))
 
-    def delete_before_day(self, cutoff_day: str) -> None:
-        """Delete every record before ``cutoff_day`` (YYYY-MM-DD)."""
+    def delete_before_day(self, cutoff_day: str) -> int:
+        """Delete every record before ``cutoff_day`` (YYYY-MM-DD). Returns removed rows."""
         cutoff_minute = f"{cutoff_day} 00:00:00"
-        with self.conn:
-            for table in MINUTE_TABLES:
-                self.conn.execute(f"DELETE FROM {table} WHERE minute_start < ?", (cutoff_minute,))
-            for table in DAILY_TABLES:
-                self.conn.execute(f"DELETE FROM {table} WHERE day < ?", (cutoff_day,))
+        removed = 0
+        with self._lock:
+            with self.conn:
+                for table in MINUTE_TABLES:
+                    cur = self.conn.execute(f"DELETE FROM {table} WHERE minute_start < ?", (cutoff_minute,))
+                    removed += max(0, cur.rowcount)
+                for table in DAILY_TABLES:
+                    cur = self.conn.execute(f"DELETE FROM {table} WHERE day < ?", (cutoff_day,))
+                    removed += max(0, cur.rowcount)
+            if removed > 0:
+                self.conn.execute("PRAGMA incremental_vacuum(256)")
+        return removed
 
     def clear_today(self, day_start: str, day_end: str) -> None:
-        with self.conn:
-            for table in MINUTE_TABLES:
-                self.conn.execute(
-                    f"DELETE FROM {table} WHERE minute_start >= ? AND minute_start < ?",
-                    (day_start, day_end),
-                )
-            for table in DAILY_TABLES:
-                self.conn.execute(
-                    f"DELETE FROM {table} WHERE day >= ? AND day < ?",
-                    (day_start[:10], day_end[:10]),
-                )
+        with self._lock:
+            with self.conn:
+                for table in MINUTE_TABLES:
+                    self.conn.execute(
+                        f"DELETE FROM {table} WHERE minute_start >= ? AND minute_start < ?",
+                        (day_start, day_end),
+                    )
+                for table in DAILY_TABLES:
+                    self.conn.execute(
+                        f"DELETE FROM {table} WHERE day >= ? AND day < ?",
+                        (day_start[:10], day_end[:10]),
+                    )
+            self.conn.execute("PRAGMA incremental_vacuum(256)")
 
     def clear_all(self) -> None:
-        with self.conn:
-            for table in (*MINUTE_TABLES, *DAILY_TABLES):
-                self.conn.execute(f"DELETE FROM {table}")
+        with self._lock:
+            with self.conn:
+                for table in (*MINUTE_TABLES, *DAILY_TABLES):
+                    self.conn.execute(f"DELETE FROM {table}")
+            self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def export_csv(self, path: Path, start: str | None, end: str | None) -> None:
-        with path.open("w", encoding="utf-8-sig", newline="") as file:
-            writer = csv.writer(file)
-            writer.writerow(["table", "minute_start", "name", "label", "type", "count"])
-            for row in self._export_rows(start, end):
-                writer.writerow(row)
+        with self._lock:
+            export_csv_from_connection(self.conn, path, start, end)
 
     def export_json(self, path: Path, start: str | None, end: str | None) -> None:
-        payload = [
-            {
-                "table": table,
-                "minute_start": minute,
-                "name": name,
-                "label": label,
-                "type": kind,
-                "count": count,
-            }
-            for table, minute, name, label, kind, count in self._export_rows(start, end)
-        ]
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        with self._lock:
+            export_json_from_connection(self.conn, path, start, end)
 
-    def _export_rows(self, start: str | None, end: str | None) -> list[tuple]:
-        where, params = _where_period(start, end)
-        rows: list[tuple] = []
-        for row in self.conn.execute(
-            f"""
-            SELECT minute_start, key_code, key_label, key_type, count
-            FROM key_counts {where}
-            ORDER BY minute_start
-            """,
-            params,
-        ):
-            rows.append(("key_counts", row[0], row[1], row[2], row[3], row[4]))
-        for row in self.conn.execute(
-            f"""
-            SELECT minute_start, combo_name, count
-            FROM combo_counts {where}
-            ORDER BY minute_start
-            """,
-            params,
-        ):
-            rows.append(("combo_counts", row[0], row[1], "", "combo", row[2]))
-        for row in self.conn.execute(
-            f"""
-            SELECT minute_start, symbol, count
-            FROM symbol_counts {where}
-            ORDER BY minute_start
-            """,
-            params,
-        ):
-            rows.append(("symbol_counts", row[0], row[1], row[1], "symbol", row[2]))
-        return rows
+    def import_json(self, path: Path, mode: str = "merge") -> int:
+        """Import records from a KeyPulse JSON export (``merge`` or ``replace``)."""
+        if mode not in ("merge", "replace"):
+            raise ValueError(f"unsupported import mode: {mode}")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ValueError("导入文件格式无效：根节点必须是 JSON 数组")
+
+        key_rows: list[tuple[str, str, str, str, int]] = []
+        combo_rows: list[tuple[str, str, int]] = []
+        symbol_rows: list[tuple[str, str, int]] = []
+
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            table = entry.get("table")
+            minute = entry.get("minute_start")
+            name = entry.get("name")
+            count = entry.get("count")
+            if not (isinstance(minute, str) and len(minute) == 19 and isinstance(name, str) and name):
+                continue
+            if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+                continue
+            if table == "key_counts":
+                label = entry.get("label")
+                kind = entry.get("type")
+                key_rows.append(
+                    (
+                        minute,
+                        name,
+                        label if isinstance(label, str) and label else name,
+                        kind if isinstance(kind, str) and kind else "unknown",
+                        count,
+                    )
+                )
+            elif table == "combo_counts":
+                combo_rows.append((minute, name, count))
+            elif table == "symbol_counts":
+                symbol_rows.append((minute, name, count))
+
+        with self._lock:
+            with self.conn:
+                if mode == "replace":
+                    for table in (*MINUTE_TABLES, *DAILY_TABLES):
+                        self.conn.execute(f"DELETE FROM {table}")
+                self._add_key_counts_no_commit(key_rows)
+                self._add_combo_counts_no_commit(combo_rows)
+                self._add_symbol_counts_no_commit(symbol_rows)
+                rebuild_rollups(self.conn)
+        return len(key_rows) + len(combo_rows) + len(symbol_rows)
+
+    def _export_rows(self, start: str | None, end: str | None) -> Iterator[tuple]:
+        return _iter_export_rows(self.conn, start, end)
 
 
 def _where_period(start: str | None, end: str | None) -> tuple[str, tuple]:

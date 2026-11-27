@@ -76,6 +76,36 @@ def paused_icon() -> QIcon:
     return icon
 
 
+def error_icon() -> QIcon:
+    """The app icon with a red alert badge in the bottom-right corner."""
+    base = app_icon()
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not base.isNull():
+            painter.drawPixmap(0, 0, base.pixmap(size, size))
+        badge = size * 0.62
+        rect = QRectF(size - badge, size - badge, badge, badge)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(rect)
+        painter.setBrush(QColor("#DC2626"))
+        painter.drawEllipse(rect.adjusted(badge * 0.09, badge * 0.09, -badge * 0.09, -badge * 0.09))
+        painter.setBrush(QColor("#FFFFFF"))
+        cx, cy = rect.center().x(), rect.center().y()
+        bar_w = max(1.4, badge * 0.14)
+        bar_h = badge * 0.32
+        painter.drawRoundedRect(QRectF(cx - bar_w / 2, cy - bar_h * 0.9, bar_w, bar_h), bar_w / 2, bar_w / 2)
+        dot = max(1.5, badge * 0.14)
+        painter.drawEllipse(QRectF(cx - dot / 2, cy + bar_h * 0.35, dot, dot))
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
 def line_pixmap(name: str, color: str | QColor, size: int = 18, stroke: float = 1.8) -> QPixmap:
     """Render a line icon. Drawn at 3x so it stays sharp on high-DPI screens."""
     scale = 3

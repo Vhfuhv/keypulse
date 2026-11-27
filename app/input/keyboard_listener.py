@@ -52,6 +52,12 @@ class KeyEventAggregator:
         with self._lock:
             self._session_start = self._last_press = None
 
+    def reset_input_state(self) -> None:
+        """Clear held keys/modifiers (e.g. after sleep/resume or hook restart)."""
+        with self._lock:
+            self._down.clear()
+            self.combo_tracker.reset()
+
     @property
     def paused(self) -> bool:
         return self._paused
@@ -65,6 +71,8 @@ class KeyEventAggregator:
             key = normalize_key(raw_key, extended)
             vk = raw_vk(raw_key)
         except Exception:
+            return
+        if key is None:
             return
         with self._lock:
             if self._is_auto_repeat(vk):
@@ -91,6 +99,8 @@ class KeyEventAggregator:
             key = normalize_key(raw_key, extended)
             vk = raw_vk(raw_key)
         except Exception:
+            return
+        if key is None:
             return
         with self._lock:
             if vk is not None:
@@ -130,6 +140,7 @@ class KeyEventAggregator:
 
 LLKHF_EXTENDED = 0x01
 VK_PACKET = 0xE7
+WM_KEY_MESSAGES = frozenset((0x0100, 0x0101, 0x0104, 0x0105))
 
 
 class KeyboardListener:
@@ -142,10 +153,13 @@ class KeyboardListener:
         self._flags: deque[tuple[int, bool]] = deque(maxlen=256)
 
     def start(self) -> None:
-        if self._listener:
+        if self._listener is not None and self._listener.is_alive():
             return
+        if self._listener is not None:
+            self.stop()
         from pynput import keyboard
 
+        self._flags.clear()
         self._listener = keyboard.Listener(
             on_press=self._on_press,
             on_release=self._on_release,
@@ -154,13 +168,32 @@ class KeyboardListener:
         self._listener.daemon = True
         self._listener.start()
 
+    def is_alive(self) -> bool:
+        return bool(self._listener is not None and self._listener.is_alive())
+
+    def restart(self) -> None:
+        self.stop()
+        self.aggregator.reset_input_state()
+        self.start()
+
     def stop(self) -> None:
-        if self._listener:
-            self._listener.stop()
-            self._listener = None
+        listener = self._listener
+        self._listener = None
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+            try:
+                listener.join(timeout=1.5)
+            except RuntimeError:
+                pass
+        self._flags.clear()
 
     def _win32_filter(self, msg, data) -> bool:
-        if data.vkCode != VK_PACKET:
+        if data.vkCode == VK_PACKET:
+            return False
+        if msg in WM_KEY_MESSAGES:
             self._flags.append((int(data.vkCode), bool(data.flags & LLKHF_EXTENDED)))
         return True
 
@@ -175,7 +208,11 @@ class KeyboardListener:
         return None
 
     def _on_press(self, key, injected: bool = False) -> None:
+        if key is None:
+            return
         self.aggregator.handle_press(key, self._extended_for(key))
 
     def _on_release(self, key, injected: bool = False) -> None:
+        if key is None:
+            return
         self.aggregator.handle_release(key, self._extended_for(key))

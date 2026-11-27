@@ -8,6 +8,7 @@ from PySide6.QtCore import QCoreApplication
 from app.input.keyboard_listener import KeyEventAggregator
 from app.reminder import BreakReminder
 from app.settings import autostart
+from app.ui.theme import ACCENT_PRESETS, build_palette, contrast_ratio
 
 
 class FakeClock:
@@ -102,6 +103,35 @@ class AutostartCommandTests(unittest.TestCase):
             else:
                 sys.frozen = original[0]
             sys.executable = original[1]
+
+
+class ThemeContrastTests(unittest.TestCase):
+    def test_accents_meet_wcag_contrast_in_light_and_dark_modes(self) -> None:
+        candidates = [color for color, _name in ACCENT_PRESETS] + ["#FFFFFF", "#FEF08A", "#000000", "#1E293B"]
+        for dark in (False, True):
+            for hex_color in candidates:
+                pal = build_palette(dark, hex_color)
+                self.assertGreaterEqual(
+                    contrast_ratio(pal.accent, pal.surface),
+                    3.0,
+                    f"accent contrast too low for {hex_color} (dark={dark})",
+                )
+                self.assertGreaterEqual(
+                    contrast_ratio(pal.accent_text, pal.surface),
+                    4.5,
+                    f"accent_text contrast too low for {hex_color} (dark={dark})",
+                )
+                self.assertGreaterEqual(
+                    contrast_ratio(pal.on_accent, pal.accent),
+                    4.5,
+                    f"on_accent contrast too low for {hex_color} (dark={dark})",
+                )
+                for level in range(1, 6):
+                    self.assertGreaterEqual(
+                        contrast_ratio(pal.heat_text(level), pal.heat(level)),
+                        4.5,
+                        f"heat_text contrast too low for {hex_color} level={level} (dark={dark})",
+                    )
 
 
 if __name__ == "__main__":

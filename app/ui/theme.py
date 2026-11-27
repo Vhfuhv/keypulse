@@ -50,6 +50,40 @@ def luminance(color: str | QColor) -> float:
     return 0.2126 * channel(c.red()) + 0.7152 * channel(c.green()) + 0.0722 * channel(c.blue())
 
 
+def contrast_ratio(a: str | QColor, b: str | QColor) -> float:
+    """WCAG 2.1 contrast ratio between two colours (1.0 to 21.0)."""
+    la, lb = luminance(a), luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _ensure_contrast(color: str | QColor, bg: str | QColor, min_ratio: float, target: str) -> QColor:
+    """Nudge ``color`` toward ``target`` just enough to reach ``min_ratio`` over ``bg``."""
+    current = QColor(color)
+    if contrast_ratio(current, bg) >= min_ratio:
+        return current
+    lo, hi = 0.0, 1.0  # weight of target (0 = original, 1 = pure target)
+    best = QColor(target)
+    for _ in range(14):
+        mid = (lo + hi) / 2
+        candidate = mix(target, current, mid)
+        if contrast_ratio(candidate, bg) >= min_ratio:
+            best = candidate
+            hi = mid
+        else:
+            lo = mid
+    return best
+
+
+def _best_ink(bg: str | QColor) -> str:
+    """Pick dark or white text guaranteed to reach WCAG AA (>= 4.5:1) over ``bg``."""
+    dark_ratio = contrast_ratio("#111318", bg)
+    white_ratio = contrast_ratio("#FFFFFF", bg)
+    if dark_ratio >= white_ratio:
+        return "#111318" if dark_ratio >= 4.5 else "#000000"
+    return "#FFFFFF" if white_ratio >= 4.5 else "#000000"
+
+
 def normalize_hex(value: object) -> str | None:
     color = QColor(str(value)) if value else QColor()
     return color.name(QColor.NameFormat.HexRgb).upper() if color.isValid() else None
@@ -105,7 +139,7 @@ class Palette:
     def heat_text(self, level: int) -> QColor:
         if level <= 0:
             return self.c("muted")
-        return self.c("on_accent") if level >= 4 else self.c("text")
+        return QColor(_best_ink(self.heat(level)))
 
 
 LIGHT = dict(
@@ -125,18 +159,15 @@ def build_palette(dark: bool, accent: str) -> Palette:
     surface = base["surface"]
     accent_base = normalize_hex(accent) or DEFAULT_ACCENT
     if dark:
-        accent_color = mix(accent_base, "#FFFFFF", 0.82)
-        accent_strong = mix(accent_base, "#FFFFFF", 0.64)
+        lifted = mix(accent_base, "#FFFFFF", 0.82)
+        accent_color = _ensure_contrast(lifted, surface, 3.0, "#FFFFFF")
+        accent_strong = mix(accent_color, "#FFFFFF", 0.78)
+        accent_text = _ensure_contrast(accent_color, surface, 4.5, "#FFFFFF")
     else:
-        accent_color = QColor(accent_base)
-        accent_strong = mix(accent_base, "#000000", 0.84)
-    # Light accents (gold, yellow, custom pastels) need dark text on top of them
-    # and a darker shade when used as text on a light surface.
-    on_accent = "#111318" if luminance(accent_color) > 0.3 else "#FFFFFF"
-    if not dark and luminance(accent_base) > 0.3:
-        accent_text = mix(accent_base, "#000000", 0.62)
-    else:
-        accent_text = accent_color
+        accent_color = _ensure_contrast(accent_base, surface, 3.0, "#000000")
+        accent_strong = mix(accent_color, "#000000", 0.84)
+        accent_text = _ensure_contrast(accent_color, surface, 4.5, "#000000")
+    on_accent = _best_ink(accent_color)
     return Palette(
         dark=dark,
         good_bg=_hex(mix(base["good"], surface, 0.12 if dark else 0.10)),

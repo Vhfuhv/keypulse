@@ -38,7 +38,10 @@ class AccentSwatch(QAbstractButton):
         self.setFixedSize(30, 30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"{name}\n{color}" if color else "自定义颜色")
-        theme().changed.connect(lambda _p: self.update())
+        theme().changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _palette=None) -> None:
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         pal = palette()
@@ -115,6 +118,8 @@ class SettingsSection(QFrame):
 
 class SettingsPage(Page):
     export_requested = Signal(str, str)  # kind, scope
+    backup_requested = Signal()
+    import_requested = Signal()
     clear_today_requested = Signal()
     clear_all_requested = Signal()
     quit_requested = Signal()
@@ -220,7 +225,7 @@ class SettingsPage(Page):
 
         data = SettingsSection("数据")
         self.export_scope = ComboBox()
-        for key, text in SCOPE_LABELS.items():
+        for key, text in (*SCOPE_LABELS.items(), ("all", "全部")):
             self.export_scope.addItem(text, key)
         self.export_format = Segmented([("csv", "CSV"), ("json", "JSON")], "csv")
         export_button = QPushButton(" 导出")
@@ -231,6 +236,15 @@ class SettingsPage(Page):
         )
         self.export_button = export_button
         data.add_row("导出统计数据", "导出所选范围内的按键、快捷键和符号统计", self.export_scope, self.export_format, export_button)
+        backup_button = QPushButton("备份数据库")
+        backup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        backup_button.clicked.connect(self.backup_requested)
+        self.backup_button = backup_button
+        import_button = QPushButton("导入 JSON")
+        import_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        import_button.clicked.connect(self.import_requested)
+        self.import_button = import_button
+        data.add_row("备份与导入", "安全热备 SQLite 数据库，或将导出的 JSON 数据合并导入", backup_button, import_button)
         path = QLabel(str(config.database_path))
         path.setObjectName("PathLabel")
         path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -298,6 +312,10 @@ class SettingsPage(Page):
         if color.isValid():
             manager.set_accent(color.name())
         self._sync_theme()
+
+    def set_exporting(self, busy: bool) -> None:
+        self.export_button.setEnabled(not busy)
+        self.export_button.setText(" 导出中…" if busy else " 导出")
 
     def refresh(self, scope: str) -> None:
         """Re-read autostart: it can also be changed from Task Manager."""

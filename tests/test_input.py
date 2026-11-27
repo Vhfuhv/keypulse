@@ -220,6 +220,64 @@ class ListenerFlagTests(unittest.TestCase):
         listener._on_press(special_key("end", 35))
         self.assertEqual(key_totals(agg), {"NumpadEnter": 1, "End": 1})
 
+    def test_win32_filter_drops_vk_packet(self) -> None:
+        from app.input.keyboard_listener import KeyboardListener, VK_PACKET
+
+        agg = KeyEventAggregator()
+        listener = KeyboardListener(agg)
+        hook = SimpleNamespace(vkCode=VK_PACKET, flags=0)
+        self.assertFalse(listener._win32_filter(0x100, hook))
+        self.assertEqual(len(listener._flags), 0)
+
+
+class PrivacyAndModifierEdgeTests(unittest.TestCase):
+    def test_vk_packet_and_non_ascii_text_are_never_recorded(self) -> None:
+        agg = KeyEventAggregator()
+        # Simulate IME / emoji / SendInput(KEYEVENTF_UNICODE) events.
+        agg.handle_press(char_key("你", None))
+        agg.handle_press(char_key("好", 0xE7))
+        agg.handle_press(char_key("😀", None))
+        agg.handle_press("中")
+        counts = agg.drain()
+        self.assertEqual(dict(counts.keys), {})
+        self.assertEqual(dict(counts.combos), {})
+        self.assertEqual(dict(counts.symbols), {})
+
+    def test_ctrl_bracket_uses_physical_vk_not_control_char(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press(CTRL_L)
+        agg.handle_press(char_key("\x1b", 219))
+        agg.handle_release(char_key("\x1b", 219))
+        agg.handle_press(char_key("\x1d", None))
+        counts = agg.drain()
+        codes = {code for (_m, code, _l, _k) in counts.keys}
+        combos = {combo for (_m, combo) in counts.combos}
+        self.assertIn("BracketLeft", codes)
+        self.assertIn("BracketRight", codes)
+        self.assertEqual(combos, {"Ctrl+[", "Ctrl+]"})
+
+    def test_right_alt_gr_maps_to_alt_right_modifier(self) -> None:
+        agg = KeyEventAggregator()
+        alt_gr = special_key("alt_gr", 165)
+        agg.handle_press(alt_gr)
+        agg.handle_press(TAB)
+        agg.handle_release(TAB)
+        agg.handle_release(alt_gr)
+        counts = agg.drain()
+        keys = {code: count for (_m, code, _l, _k), count in counts.keys.items()}
+        combos = {combo: count for (_m, combo), count in counts.combos.items()}
+        self.assertEqual(keys, {"AltRight": 1, "Tab": 1})
+        self.assertEqual(combos, {"Alt+Tab": 1})
+
+    def test_reset_input_state_clears_held_keys_and_modifiers(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press(CTRL_L)
+        agg.handle_press(char_key("a", 65))
+        agg.reset_input_state()
+        self.assertEqual(agg.combo_tracker.modifiers, set())
+        agg.handle_press(char_key("a", 65))
+        self.assertEqual(key_totals(agg), {"ControlLeft": 1, "KeyA": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

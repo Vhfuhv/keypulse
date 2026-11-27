@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import csv
+import json
 import shutil
 import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from app.stats.service import StatsService
-from app.storage.database import Database
-from app.storage.repository import StatsRepository
+from app.storage.database import SCHEMA_VERSION, Database
+from app.storage.repository import StatsRepository, export_from_db_path
 
 
 def minute(offset_days: int = 0, hour: int = 10, minute_of_hour: int = 0) -> str:
@@ -208,26 +211,145 @@ class UpgradeTests(unittest.TestCase):
                     (minute(0, 9), "KeyA", "A", "letter", 5),
                     (minute(0, 9, 1), "KeyA", "A", "letter", 2),
                     (minute(3), "<100>", "<100>", "unknown", 7),
+                    (minute(3), "<96>", "<96>", "unknown", 3),
                 ],
             )
-            conn.execute("INSERT INTO combo_counts VALUES (?, ?, ?)", (minute(0), "Ctrl+\x03", 4))
+            conn.executemany(
+                "INSERT INTO combo_counts VALUES (?, ?, ?)",
+                [
+                    (minute(0), "Ctrl+\x03", 4),
+                    (minute(0), "Ctrl+\x1b", 2),
+                ],
+            )
             conn.commit()
             conn.close()
 
             db = Database(path)
-            stats = StatsService(StatsRepository(db.conn))
-            self.assertEqual(db.conn.execute("PRAGMA user_version").fetchone()[0], 1)
+            stats = StatsService(StatsRepository(db.conn, db.lock))
+            self.assertEqual(db.conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(stats.summary("today")["total"], 7)
-            self.assertEqual(stats.summary("all")["total"], 14)
-            self.assertIn(("Num 4", 7), stats.top_keys("all"))
-            self.assertEqual(stats.top_combos("all"), [("Ctrl+C", 4)])
+            self.assertEqual(stats.summary("all")["total"], 17)
+            top = stats.top_keys("all")
+            self.assertIn(("Num 4", 7), top)
+            self.assertIn(("Num 0", 3), top)
+            self.assertEqual(stats.top_combos("all"), [("Ctrl+C", 4), ("Ctrl+[", 2)])
             indexes = db.conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'"
             ).fetchall()
             self.assertEqual(indexes, [])
             db.close()
+
+            # Re-opening at current schema version must not re-run legacy migration scans.
+            with mock.patch("app.storage.database.migrate_legacy_key_codes") as migrate:
+                db2 = Database(path)
+                migrate.assert_not_called()
+                db2.close()
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_corrupt_database_is_quarantined_and_rebuilt(self) -> None:
+        temp_dir = Path(tempfile.mkdtemp())
+        path = temp_dir / "broken.sqlite3"
+        try:
+            path.write_bytes(b"not a valid sqlite database payload")
+            db = Database(path)
+            self.assertIsNotNone(db.recovered_from)
+            self.assertTrue(db.recovered_from.exists())
+            self.assertEqual(db.recovered_from.read_bytes(), b"not a valid sqlite database payload")
+            repo = StatsRepository(db.conn, db.lock)
+            repo.add_buffered_counts([(minute(0), "KeyA", "A", "letter", 3)], [], [])
+            self.assertEqual(StatsService(repo).summary("all")["total"], 3)
+            db.close()
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_locked_database_is_not_quarantined(self) -> None:
+        temp_dir = Path(tempfile.mkdtemp())
+        path = temp_dir / "locked.sqlite3"
+        try:
+            db = Database(path)
+            db.close()
+            with mock.patch("app.storage.database._open_connection", side_effect=sqlite3.OperationalError("database is locked")):
+                with self.assertRaises(sqlite3.OperationalError):
+                    Database(path)
+            self.assertTrue(path.exists())
+            self.assertEqual(list(temp_dir.glob("*.corrupt.*")), [])
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+class ExportBackupTests(StorageTestCase):
+    def test_streaming_export_csv_formula_guard_and_json_roundtrip(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(0, 10), "KeyA", "A", "letter", 5),
+                (minute(0, 10), "Equal", "=", "symbol", 2),
+            ],
+            [(minute(0, 10), "Ctrl+C", 3)],
+            [
+                (minute(0, 10), "=", 2),
+                (minute(0, 10), "+", 4),
+                (minute(0, 10), "-", 1),
+                (minute(0, 10), "@", 6),
+                (minute(0, 10), "!", 8),
+            ],
+        )
+        csv_path = self.temp_dir / "out.csv"
+        json_path = self.temp_dir / "out.json"
+        export_from_db_path(self.path, "csv", csv_path, None, None)
+        export_from_db_path(self.path, "json", json_path, None, None)
+
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as file:
+            rows = list(csv.reader(file))
+        symbol_rows = {row[2]: row[3] for row in rows[1:] if row[0] == "symbol_counts"}
+        self.assertEqual(symbol_rows["'="], "'=")
+        self.assertEqual(symbol_rows["'+"], "'+")
+        self.assertEqual(symbol_rows["'-"], "'-")
+        self.assertEqual(symbol_rows["'@"], "'@")
+        self.assertEqual(symbol_rows["!"], "!")
+
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(payload), 8)
+
+        # Round-trip import into a clean database (merge + replace).
+        other_db = Database(self.temp_dir / "imported.sqlite3")
+        try:
+            other_repo = StatsRepository(other_db.conn, other_db.lock)
+            imported = other_repo.import_json(json_path, mode="merge")
+            self.assertEqual(imported, 8)
+            other_stats = StatsService(other_repo)
+            self.assertEqual(other_stats.summary("all")["total"], 7)
+            self.assertEqual(other_stats.top_combos("all"), [("Ctrl+C", 3)])
+            # Merging again doubles counts; replacing restores exact counts.
+            other_repo.import_json(json_path, mode="merge")
+            self.assertEqual(other_stats.summary("all")["total"], 14)
+            other_repo.import_json(json_path, mode="replace")
+            self.assertEqual(other_stats.summary("all")["total"], 7)
+        finally:
+            other_db.close()
+
+    def test_online_backup_is_wal_safe_and_complete(self) -> None:
+        self.repo.add_buffered_counts([(minute(0, 10), "KeyA", "A", "letter", 9)], [], [])
+        backup_path = self.temp_dir / "backup.sqlite3"
+        self.db.backup_to(backup_path)
+        self.assertTrue(backup_path.exists())
+
+        copy_db = Database(backup_path)
+        try:
+            copy_stats = StatsService(StatsRepository(copy_db.conn, copy_db.lock))
+            self.assertEqual(copy_stats.summary("all")["total"], 9)
+        finally:
+            copy_db.close()
+
+    def test_clear_all_reclaims_space(self) -> None:
+        rows = [(f"2025-01-{(day % 28) + 1:02d} {hour:02d}:{m:02d}:00", f"Key{chr(65 + (m % 26))}", "A", "letter", 1)
+                for day in range(10) for hour in range(12) for m in range(30)]
+        self.repo.add_buffered_counts(rows, [], [])
+        self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size_before = self.path.stat().st_size
+        self.repo.clear_all()
+        size_after = self.path.stat().st_size
+        self.assertLess(size_after, size_before)
 
 
 if __name__ == "__main__":

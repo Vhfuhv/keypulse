@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+import sqlite3
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -21,7 +22,8 @@ from PySide6.QtWidgets import (
 from app.input.keyboard_listener import KeyEventAggregator
 from app.settings.config import ConfigManager
 from app.stats.service import StatsService
-from app.storage.repository import StatsRepository
+from app.storage.database import Database
+from app.storage.repository import StatsRepository, export_from_db_path
 from app.ui.icons import app_icon, line_icon, line_pixmap
 from app.ui.pages.analysis import AnalysisPage
 from app.ui.pages.base import SCOPE_LABELS, WEEKDAYS, Page, scroll_wrap
@@ -41,9 +43,34 @@ NAV_ITEMS = [
 SCOPED_PAGES = {"overview", "keys"}
 
 
+class _ExportSignals(QObject):
+    finished = Signal(str, str)  # target_name, error_message
+
+
+class _ExportTask(QRunnable):
+    def __init__(self, db_path: Path, kind: str, target: Path, start: str | None, end: str | None) -> None:
+        super().__init__()
+        self.db_path = db_path
+        self.kind = kind
+        self.target = target
+        self.start = start
+        self.end = end
+        self.signals = _ExportSignals()
+
+    def run(self) -> None:
+        try:
+            export_from_db_path(self.db_path, self.kind, self.target, self.start, self.end)
+        except (OSError, sqlite3.Error) as exc:
+            self.signals.finished.emit(self.target.name, str(exc))
+            return
+        self.signals.finished.emit(self.target.name, "")
+
+
 class MainWindow(QMainWindow):
     pause_changed = Signal(bool)
     export_today_requested = Signal()
+    flush_requested = Signal()
+    close_hidden_hint = Signal()
     quit_requested = Signal()
     reminder_settings_changed = Signal()
     reminder_preview_requested = Signal()
@@ -54,14 +81,17 @@ class MainWindow(QMainWindow):
         repo: StatsRepository,
         stats: StatsService,
         aggregator: KeyEventAggregator,
+        database: Database | None = None,
     ) -> None:
         super().__init__()
         self.config = config
         self.repo = repo
         self.stats = stats
         self.aggregator = aggregator
+        self.database = database
         self.force_quit = False
         self._scope = "today"
+        self._active_export: _ExportTask | None = None
         self.setWindowTitle("KeyPulse")
         self.setWindowIcon(app_icon())
         self.resize(1280, 860)
@@ -103,6 +133,8 @@ class MainWindow(QMainWindow):
         self.toast = Toast(main)
 
         self.settings_page.export_requested.connect(self.export_current)
+        self.settings_page.backup_requested.connect(self.backup_database)
+        self.settings_page.import_requested.connect(self.import_json_data)
         self.settings_page.clear_today_requested.connect(self.clear_today)
         self.settings_page.clear_all_requested.connect(self.clear_all)
         self.settings_page.quit_requested.connect(self.quit_requested)
@@ -266,6 +298,7 @@ class MainWindow(QMainWindow):
         self.page_subtitle.setText(subtitles[key])
 
     def _manual_refresh(self) -> None:
+        self.flush_requested.emit()
         self.refresh()
         self.show_status_message("数据已刷新")
 
@@ -337,6 +370,9 @@ class MainWindow(QMainWindow):
         self._export("json", "today", "导出今日数据", "keypulse-today")
 
     def _export(self, kind: str, scope: str, title: str, stem: str) -> None:
+        if self._active_export is not None:
+            self.show_status_message("正在导出，请稍候…")
+            return
         suffix = "json" if kind == "json" else "csv"
         period = self.stats.period(scope)
         path, _ = QFileDialog.getSaveFileName(self, title, f"{stem}.{suffix}", f"{suffix.upper()} 文件 (*.{suffix})")
@@ -345,20 +381,72 @@ class MainWindow(QMainWindow):
         target = Path(path)
         if target.suffix.lower() != f".{suffix}":
             target = target.with_suffix(f".{suffix}")
-        try:
-            if suffix == "csv":
-                self.repo.export_csv(target, period.start, period.end)
-            else:
-                self.repo.export_json(target, period.start, period.end)
-        except OSError as exc:
-            QMessageBox.warning(self, "导出失败", f"无法写入文件：{exc}")
+        self.flush_requested.emit()
+        db_path = self.database.path if self.database is not None else self.config.database_path
+        worker = _ExportTask(db_path, suffix, target, period.start, period.end)
+        worker.signals.finished.connect(self._on_export_finished)
+        self._active_export = worker
+        self.settings_page.set_exporting(True)
+        self.show_status_message("正在导出数据…")
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_export_finished(self, target_name: str, error: str) -> None:
+        self._active_export = None
+        self.settings_page.set_exporting(False)
+        if error:
+            QMessageBox.warning(self, "导出失败", f"无法导出文件：{error}")
             return
-        self.show_status_message(f"已导出 {target.name}")
+        self.show_status_message(f"已导出 {target_name}")
+
+    def backup_database(self) -> None:
+        if self.database is None:
+            QMessageBox.warning(self, "备份失败", "当前未连接数据库实例。")
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "备份数据库",
+            f"keypulse-backup-{stamp}.sqlite3",
+            "SQLite 数据库 (*.sqlite3)",
+        )
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".sqlite3":
+            target = target.with_suffix(".sqlite3")
+        self.flush_requested.emit()
+        try:
+            self.database.backup_to(target)
+        except (OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "备份失败", f"无法创建数据库备份：{exc}")
+            return
+        self.show_status_message(f"已备份至 {target.name}")
+
+    def import_json_data(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入 JSON 数据", "", "JSON 文件 (*.json)")
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self,
+            "确认导入",
+            "将所选 JSON 文件中的记录合并到当前数据库？（不会删除已有记录）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.flush_requested.emit()
+        try:
+            imported = self.repo.import_json(Path(path), mode="merge")
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "导入失败", f"无法导入文件：{exc}")
+            return
+        self.refresh()
+        self.show_status_message(f"已合并导入 {imported:,} 条记录")
 
     def clear_today(self) -> None:
         if QMessageBox.question(self, "确认清空", "确定清空今日数据？此操作不可撤销。") != QMessageBox.StandardButton.Yes:
             return
-        self.aggregator.drain()
+        self.flush_requested.emit()
         start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=1)
         self.repo.clear_today(start.strftime("%Y-%m-%d %H:%M:00"), end.strftime("%Y-%m-%d %H:%M:00"))
@@ -395,5 +483,5 @@ class MainWindow(QMainWindow):
             return
         self.hide()
         if not self.config.get("close_hint_seen", False):
-            QMessageBox.information(self, "KeyPulse", "窗口已隐藏到系统托盘，统计仍会继续。")
+            self.close_hidden_hint.emit()
             self.config.set("close_hint_seen", True)

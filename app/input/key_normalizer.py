@@ -13,6 +13,8 @@ class NormalizedKey:
     modifier_name: str | None = None
 
 
+VK_PACKET = 0xE7
+
 SPECIAL_CHAR_CODES = {
     "`": ("Backquote", "`"),
     "-": ("Minus", "-"),
@@ -25,6 +27,12 @@ SPECIAL_CHAR_CODES = {
     ",": ("Comma", ","),
     ".": ("Period", "."),
     "/": ("Slash", "/"),
+}
+
+CONTROL_CHAR_CODES = {
+    27: ("BracketLeft", "["),
+    28: ("Backslash", "\\"),
+    29: ("BracketRight", "]"),
 }
 
 SHIFTED_CHAR_TO_BASE = {
@@ -115,6 +123,34 @@ VK_KEYS = {
     110: ("NumpadDecimal", "Num .", "numpad"),
     111: ("NumpadDivide", "Num /", "numpad"),
     144: ("NumLock", "Num Lock", "function"),
+    160: ("ShiftLeft", "Shift", "modifier"),
+    161: ("ShiftRight", "Shift", "modifier"),
+    162: ("ControlLeft", "Ctrl", "modifier"),
+    163: ("ControlRight", "Ctrl", "modifier"),
+    164: ("AltLeft", "Alt", "modifier"),
+    165: ("AltRight", "Alt", "modifier"),
+    186: ("Semicolon", ";", "symbol"),
+    187: ("Equal", "=", "symbol"),
+    188: ("Comma", ",", "symbol"),
+    189: ("Minus", "-", "symbol"),
+    190: ("Period", ".", "symbol"),
+    191: ("Slash", "/", "symbol"),
+    192: ("Backquote", "`", "symbol"),
+    219: ("BracketLeft", "[", "symbol"),
+    220: ("Backslash", "\\", "symbol"),
+    221: ("BracketRight", "]", "symbol"),
+    222: ("Quote", "'", "symbol"),
+}
+
+MODIFIER_NAMES = {
+    "ShiftLeft": "Shift",
+    "ShiftRight": "Shift",
+    "ControlLeft": "Ctrl",
+    "ControlRight": "Ctrl",
+    "AltLeft": "Alt",
+    "AltRight": "Alt",
+    "MetaLeft": "Win",
+    "MetaRight": "Win",
 }
 
 # Numpad virtual keys are unique, so they win over the translated character
@@ -158,19 +194,26 @@ MODIFIERS = {
     "alt": ("AltLeft", "Alt"),
     "alt_l": ("AltLeft", "Alt"),
     "alt_r": ("AltRight", "Alt"),
+    "alt_gr": ("AltRight", "Alt"),
     "cmd": ("MetaLeft", "Win"),
     "cmd_l": ("MetaLeft", "Win"),
     "cmd_r": ("MetaRight", "Win"),
 }
 
 
-def normalize_key(key: Any, extended: bool | None = None) -> NormalizedKey:
+def normalize_key(key: Any, extended: bool | None = None) -> NormalizedKey | None:
     """Map a pynput key to a stable code.
 
     ``extended`` is the low-level hook's extended-key flag when known (Windows);
     it separates the numpad from the main Enter key and the navigation cluster.
+    Returns ``None`` for injected Unicode/IME packets or non-ASCII text events
+    so real typed text is never stored in the database.
     """
+    if key is None:
+        return None
     vk = raw_vk(key)
+    if vk == VK_PACKET:
+        return None
     if vk in NUMPAD_VKS:
         code, label, kind = VK_KEYS[vk]
         return NormalizedKey(code=code, label=label, kind=kind)
@@ -181,34 +224,40 @@ def normalize_key(key: Any, extended: bool | None = None) -> NormalizedKey:
         code, label, kind = NUMPAD_ENTER
         return NormalizedKey(code=code, label=label, kind=kind)
 
-    char = key if isinstance(key, str) else getattr(key, "char", None)
-    if char:
-        return _normalize_char(char)
-
-    vk = getattr(key, "vk", None)
+    # Prefer physical virtual-key codes over translated characters so IME,
+    # non-US layouts, and Ctrl+symbol control characters never pollute stats.
     if vk in VK_KEYS:
         code, label, kind = VK_KEYS[vk]
         is_modifier = kind == "modifier"
-        modifier_name = {"ShiftLeft": "Shift", "ControlLeft": "Ctrl", "AltLeft": "Alt", "MetaLeft": "Win", "MetaRight": "Win"}.get(code)
+        modifier_name = MODIFIER_NAMES.get(code)
         return NormalizedKey(code=code, label=label, kind=kind, is_modifier=is_modifier, modifier_name=modifier_name)
 
-    name = getattr(key, "name", None) or str(key).replace("Key.", "")
-    name = name.lower()
+    char = key if isinstance(key, str) else getattr(key, "char", None)
+    if char is not None:
+        return _normalize_char(char)
 
-    if name in MODIFIERS:
-        code, modifier = MODIFIERS[name]
-        return NormalizedKey(code=code, label=modifier, kind="modifier", is_modifier=True, modifier_name=modifier)
+    name = getattr(key, "name", None)
+    if name:
+        name = str(name).lower()
+        if name in MODIFIERS:
+            code, modifier = MODIFIERS[name]
+            return NormalizedKey(code=code, label=modifier, kind="modifier", is_modifier=True, modifier_name=modifier)
 
-    if name.startswith("f") and name[1:].isdigit():
-        label = name.upper()
-        return NormalizedKey(code=label, label=label, kind="function")
+        if name.startswith("f") and name[1:].isdigit():
+            label = name.upper()
+            return NormalizedKey(code=label, label=label, kind="function")
 
-    if name in SPECIAL_KEYS:
-        code, label, kind = SPECIAL_KEYS[name]
-        return NormalizedKey(code=code, label=label, kind=kind)
+        if name in SPECIAL_KEYS:
+            code, label, kind = SPECIAL_KEYS[name]
+            return NormalizedKey(code=code, label=label, kind=kind)
 
-    label = name.replace("_", " ").title()
-    return NormalizedKey(code=name.title().replace(" ", ""), label=label, kind="unknown")
+        label = name.replace("_", " ").title()
+        code = "".join(part.title() for part in name.replace("-", "_").split("_") if part)
+        return NormalizedKey(code=code or label, label=label, kind="unknown")
+
+    if vk is not None:
+        return NormalizedKey(code=f"VK{vk}", label=f"VK {vk}", kind="unknown")
+    return None
 
 
 def raw_vk(key: Any) -> int | None:
@@ -223,23 +272,34 @@ def raw_vk(key: Any) -> int | None:
     return vk if isinstance(vk, int) else None
 
 
-def _normalize_char(char: str) -> NormalizedKey:
-    if len(char) == 1 and 1 <= ord(char) <= 26:
-        upper = chr(ord("A") + ord(char) - 1)
+def _normalize_char(char: str) -> NormalizedKey | None:
+    if len(char) != 1:
+        return None
+    code_point = ord(char)
+    if 1 <= code_point <= 26:
+        upper = chr(ord("A") + code_point - 1)
         return NormalizedKey(code=f"Key{upper}", label=upper, kind="letter")
+
+    if code_point in CONTROL_CHAR_CODES:
+        code, label = CONTROL_CHAR_CODES[code_point]
+        return NormalizedKey(code=code, label=label, kind="symbol")
+
+    if char == " ":
+        return NormalizedKey(code="Space", label="Space", kind="function")
 
     if char in SHIFTED_CHAR_TO_BASE:
         char = SHIFTED_CHAR_TO_BASE[char]
 
-    if len(char) == 1 and char.isalpha():
+    if char.isascii() and char.isalpha():
         upper = char.upper()
         return NormalizedKey(code=f"Key{upper}", label=upper, kind="letter")
 
-    if len(char) == 1 and char.isdigit():
+    if char.isascii() and char.isdigit():
         return NormalizedKey(code=f"Digit{char}", label=char, kind="number")
 
     if char in SPECIAL_CHAR_CODES:
         code, label = SPECIAL_CHAR_CODES[char]
         return NormalizedKey(code=code, label=label, kind="symbol")
 
-    return NormalizedKey(code=f"Char{ord(char):04X}", label=char, kind="symbol")
+    # Never fall back to raw Unicode characters (privacy boundary).
+    return None

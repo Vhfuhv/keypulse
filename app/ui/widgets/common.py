@@ -200,7 +200,10 @@ class ToggleSwitch(QAbstractButton):
         self.setChecked(checked)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(40, 24)
-        theme().changed.connect(lambda _p: self.update())
+        theme().changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _palette=None) -> None:
+        self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(40, 24)
@@ -214,7 +217,7 @@ class ToggleSwitch(QAbstractButton):
         painter.setBrush(pal.c("accent") if self.isChecked() else pal.c("border_strong"))
         painter.drawRoundedRect(track, 10, 10)
         knob_x = track.right() - 18 if self.isChecked() else track.left() + 2
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(pal.c("on_accent") if self.isChecked() else pal.c("surface"))
         painter.drawEllipse(QRectF(knob_x, track.top() + 2, 16, 16))
 
 
@@ -249,7 +252,10 @@ class IconLabel(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if box:
             self.setFixedSize(box, box)
-        theme().changed.connect(lambda _p: self._render())
+        theme().changed.connect(self._on_theme_changed)
+        self._render()
+
+    def _on_theme_changed(self, _palette=None) -> None:
         self._render()
 
     def set_icon(self, name: str, color_role: str | None = None) -> None:

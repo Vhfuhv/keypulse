@@ -14,6 +14,7 @@ from app.storage.database import rebuild_rollups
 
 
 MINUTE_TABLES = ("key_counts", "combo_counts", "symbol_counts", "minute_totals")
+HOUR_TABLES = ("hourly_totals",)
 DAILY_TABLES = ("daily_key_counts", "daily_combo_counts", "daily_symbol_counts")
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -138,6 +139,7 @@ class StatsRepository:
     def __init__(self, conn: sqlite3.Connection, lock: threading.RLock | None = None) -> None:
         self.conn = conn
         self._lock = lock or threading.RLock()
+        self.revision = 0
 
     def add_buffered_counts(
         self,
@@ -154,6 +156,8 @@ class StatsRepository:
                 self._add_combo_counts_no_commit(combo_rows)
                 self._add_symbol_counts_no_commit(symbol_rows)
                 self._add_rollups_no_commit(key_rows, combo_rows, symbol_rows)
+            if key_rows or combo_rows or symbol_rows:
+                self.revision += 1
 
     def _add_key_counts_no_commit(self, rows: list[tuple[str, str, str, str, int]]) -> None:
         if not rows:
@@ -204,11 +208,13 @@ class StatsRepository:
     ) -> None:
         daily_keys: dict[tuple[str, str], list] = {}
         minute_totals: Counter[str] = Counter()
+        hourly_totals: Counter[str] = Counter()
         for minute, code, label, kind, count in key_rows:
             entry = daily_keys.setdefault((minute[:10], code), [label, kind, 0])
             entry[0], entry[1] = label, kind
             entry[2] += count
             minute_totals[minute] += count
+            hourly_totals[f"{minute[:13]}:00:00"] += count
         daily_combos: Counter[tuple[str, str]] = Counter()
         for minute, combo, count in combo_rows:
             daily_combos[(minute[:10], combo)] += count
@@ -237,6 +243,16 @@ class StatsRepository:
                 DO UPDATE SET count = count + excluded.count
                 """,
                 list(minute_totals.items()),
+            )
+        if hourly_totals:
+            self.conn.executemany(
+                """
+                INSERT INTO hourly_totals (hour_start, count)
+                VALUES (?, ?)
+                ON CONFLICT(hour_start)
+                DO UPDATE SET count = count + excluded.count
+                """,
+                list(hourly_totals.items()),
             )
         if daily_combos:
             self.conn.executemany(
@@ -272,10 +288,14 @@ class StatsRepository:
                 for table in MINUTE_TABLES:
                     cur = self.conn.execute(f"DELETE FROM {table} WHERE minute_start < ?", (cutoff_minute,))
                     removed += max(0, cur.rowcount)
+                for table in HOUR_TABLES:
+                    cur = self.conn.execute(f"DELETE FROM {table} WHERE hour_start < ?", (cutoff_minute,))
+                    removed += max(0, cur.rowcount)
                 for table in DAILY_TABLES:
                     cur = self.conn.execute(f"DELETE FROM {table} WHERE day < ?", (cutoff_day,))
                     removed += max(0, cur.rowcount)
             if removed > 0:
+                self.revision += 1
                 self.conn.execute("PRAGMA incremental_vacuum(256)")
         return removed
 
@@ -287,18 +307,25 @@ class StatsRepository:
                         f"DELETE FROM {table} WHERE minute_start >= ? AND minute_start < ?",
                         (day_start, day_end),
                     )
+                for table in HOUR_TABLES:
+                    self.conn.execute(
+                        f"DELETE FROM {table} WHERE hour_start >= ? AND hour_start < ?",
+                        (day_start, day_end),
+                    )
                 for table in DAILY_TABLES:
                     self.conn.execute(
                         f"DELETE FROM {table} WHERE day >= ? AND day < ?",
                         (day_start[:10], day_end[:10]),
                     )
+            self.revision += 1
             self.conn.execute("PRAGMA incremental_vacuum(256)")
 
     def clear_all(self) -> None:
         with self._lock:
             with self.conn:
-                for table in (*MINUTE_TABLES, *DAILY_TABLES):
+                for table in (*MINUTE_TABLES, *HOUR_TABLES, *DAILY_TABLES):
                     self.conn.execute(f"DELETE FROM {table}")
+            self.revision += 1
             self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             self.conn.execute("VACUUM")
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -354,12 +381,13 @@ class StatsRepository:
         with self._lock:
             with self.conn:
                 if mode == "replace":
-                    for table in (*MINUTE_TABLES, *DAILY_TABLES):
+                    for table in (*MINUTE_TABLES, *HOUR_TABLES, *DAILY_TABLES):
                         self.conn.execute(f"DELETE FROM {table}")
                 self._add_key_counts_no_commit(key_rows)
                 self._add_combo_counts_no_commit(combo_rows)
                 self._add_symbol_counts_no_commit(symbol_rows)
                 rebuild_rollups(self.conn)
+            self.revision += 1
         return len(key_rows) + len(combo_rows) + len(symbol_rows)
 
     def _export_rows(self, start: str | None, end: str | None) -> Iterator[tuple]:

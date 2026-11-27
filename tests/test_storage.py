@@ -231,6 +231,38 @@ class DashboardQueryTests(StorageTestCase):
         self.assertEqual(sum(map(sum, grid)), 5)
         self.assertEqual(grid[0][9], 5)
 
+    def test_previous_total_multi_day_uses_daily_and_partial_day(self) -> None:
+        # Wednesday 2026-06-17 10:30 -> compares Mon..Wed 10:30 of previous week (2026-06-08..2026-06-10 10:30).
+        now = datetime(2026, 6, 17, 10, 30, 0)
+        self.repo.add_buffered_counts(
+            [
+                ("2026-06-08 09:00:00", "KeyA", "A", "letter", 10),  # prev Mon (full day)
+                ("2026-06-09 15:00:00", "KeyA", "A", "letter", 20),  # prev Tue (full day)
+                ("2026-06-10 10:30:00", "KeyA", "A", "letter", 5),   # prev Wed at 10:30 (included)
+                ("2026-06-10 10:31:00", "KeyA", "A", "letter", 99),  # prev Wed after 10:30 (excluded)
+            ],
+            [],
+            [],
+        )
+        self.assertEqual(self.stats.previous_total("week", now=now), 35)
+
+    def test_hourly_totals_stays_in_sync_with_writes_and_clears(self) -> None:
+        self.repo.add_buffered_counts(
+            [
+                (minute(0, 10, 1), "KeyA", "A", "letter", 4),
+                (minute(0, 10, 2), "KeyB", "B", "letter", 6),
+                (minute(40, 8, 0), "KeyA", "A", "letter", 9),
+            ],
+            [],
+            [],
+        )
+        hourly = dict(self.stats.hourly_counts("today"))
+        self.assertEqual(hourly["10:00"], 10)
+        self.stats.cleanup_retention(30)
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM hourly_totals").fetchone()[0], 1)
+        self.repo.clear_all()
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM hourly_totals").fetchone()[0], 0)
+
 
 class UpgradeTests(unittest.TestCase):
     def test_existing_database_is_backfilled(self) -> None:

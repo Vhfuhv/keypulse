@@ -170,20 +170,28 @@ class Segmented(QFrame):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.buttons: dict[str, QPushButton] = {}
+        self._current: str | None = None
         for key, label in options:
             button = QPushButton(label)
             button.setObjectName("SegButton")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(lambda _checked=False, k=key: self.changed.emit(k))
+            button.clicked.connect(lambda _checked=False, k=key: self._select(k))
             self.group.addButton(button)
             self.buttons[key] = button
             layout.addWidget(button)
         self.set_value(value or options[0][0])
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
+    def _select(self, key: str) -> None:
+        if key == self._current:
+            return
+        self._current = key
+        self.changed.emit(key)
+
     def set_value(self, key: str) -> None:
         if key in self.buttons:
+            self._current = key
             self.buttons[key].setChecked(True)
 
     def value(self) -> str:

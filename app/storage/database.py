@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS key_counts (
@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS daily_symbol_counts (
 
 CREATE TABLE IF NOT EXISTS minute_totals (
     minute_start TEXT NOT NULL PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hourly_totals (
+    hour_start TEXT NOT NULL PRIMARY KEY,
     count INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 """
@@ -154,12 +159,17 @@ class Database:
             version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
             if version < SCHEMA_VERSION:
                 with self.conn:
-                    legacy_changed = migrate_legacy_key_codes(self.conn)
-                    if version < 1 or legacy_changed:
-                        rebuild_rollups(self.conn)
-                    if version < 1:
-                        for index_name in REDUNDANT_INDEXES:
-                            self.conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+                    if version < 2:
+                        legacy_changed = migrate_legacy_key_codes(self.conn)
+                        if version < 1 or legacy_changed:
+                            rebuild_rollups(self.conn)
+                        else:
+                            backfill_hourly_totals(self.conn)
+                        if version < 1:
+                            for index_name in REDUNDANT_INDEXES:
+                                self.conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+                    elif version < 3:
+                        backfill_hourly_totals(self.conn)
                     self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def backup_to(self, target: Path) -> None:
@@ -203,9 +213,22 @@ class Database:
             self.conn.close()
 
 
+def backfill_hourly_totals(conn: sqlite3.Connection) -> None:
+    """Populate ``hourly_totals`` from ``minute_totals`` (or ``key_counts``)."""
+    conn.execute("DELETE FROM hourly_totals")
+    conn.execute(
+        """
+        INSERT INTO hourly_totals (hour_start, count)
+        SELECT substr(minute_start, 1, 13) || ':00:00', SUM(count)
+        FROM minute_totals
+        GROUP BY substr(minute_start, 1, 13)
+        """
+    )
+
+
 def rebuild_rollups(conn: sqlite3.Connection) -> None:
     """Recompute every rollup table from the minute-level tables."""
-    for table in ("daily_key_counts", "daily_combo_counts", "daily_symbol_counts", "minute_totals"):
+    for table in ("daily_key_counts", "daily_combo_counts", "daily_symbol_counts", "minute_totals", "hourly_totals"):
         conn.execute(f"DELETE FROM {table}")
     conn.execute(
         """
@@ -239,6 +262,7 @@ def rebuild_rollups(conn: sqlite3.Connection) -> None:
         GROUP BY minute_start
         """
     )
+    backfill_hourly_totals(conn)
 
 
 LEGACY_VK_MAPPINGS = {

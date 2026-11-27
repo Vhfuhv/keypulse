@@ -179,11 +179,11 @@ class OverviewPage(Page):
     def refresh(self, scope: str) -> None:
         now = datetime.now()
         label = SCOPE_LABELS[scope]
-        summary = self.stats.summary(scope)
+        summary = self.stats.summary(scope, now=now, include_peak=(scope == "today"))
         total = int(summary["total"])
 
         self.total_card.set_value(format_count(total))
-        previous = self.stats.previous_total(scope)
+        previous = self.stats.previous_total(scope, now=now)
         if previous:
             change = (total - previous) / previous
             tone = "up" if change > 0.005 else "down" if change < -0.005 else "flat"
@@ -193,7 +193,7 @@ class OverviewPage(Page):
             self.total_card.set_delta(None)
             self.total_card.set_foot("暂无可对比的上一周期数据")
 
-        buckets = build_buckets(scope, self.stats.trend_counts(scope), now)
+        buckets = build_buckets(scope, self.stats.trend_counts(scope, now=now), now)
         self.spark.set_values([b.value for b in buckets if b.value is not None])
 
         minutes = int(summary["active_minutes"])
@@ -205,7 +205,7 @@ class OverviewPage(Page):
             f"{format_count(minutes)} 个活跃分钟 · 平均 {format_count(total / minutes)} 次/分" if minutes else "还没有活跃记录"
         )
 
-        counts = self.stats.heatmap_counts(scope)
+        counts = summary["heatmap"]
         used = sum(1 for code, count in counts.items() if code in LAYOUT_CODES and count > 0)
         self.kinds_card.set_value(str(summary["unique_keys"]), "种")
         self.kinds_card.set_foot(f"主键盘 87 个键中用到了 {used} 个")
@@ -231,7 +231,7 @@ class OverviewPage(Page):
         self._set_keys(self.least_row, summary["least_key"], "keys:least")
 
         self.composition_card.set_subtitle(f"{label}各类按键占总次数的比例")
-        self.composition.set_items(self.stats.kind_breakdown(scope))
+        self.composition.set_items(summary["kind_breakdown"])
 
     @staticmethod
     def _set_keys(row: HighlightRow, item: tuple[str, int], target: str) -> None:

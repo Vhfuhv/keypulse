@@ -92,6 +92,8 @@ class MainWindow(QMainWindow):
         self.force_quit = False
         self._scope = "today"
         self._active_export: _ExportTask | None = None
+        self._rendered_token: dict[str, tuple[int, str, str]] = {}
+        self._sidebar_token: tuple[int, str] | None = None
         self.setWindowTitle("KeyPulse")
         self.setWindowIcon(app_icon())
         self.resize(1280, 860)
@@ -255,9 +257,11 @@ class MainWindow(QMainWindow):
         return next((key for key, i in self._page_index.items() if i == index), "overview")
 
     def show_page(self, key: str) -> None:
+        already = self.current_page_key() == key and self.nav_buttons[key].isChecked()
         self.nav_buttons[key].setChecked(True)
         self.stack.setCurrentIndex(self._page_index[key])
-        self.stack.currentWidget().verticalScrollBar().setValue(0)
+        if not already:
+            self.stack.currentWidget().verticalScrollBar().setValue(0)
         scoped = key in SCOPED_PAGES
         self.scope_switch.setVisible(scoped)
         self.refresh_button.setVisible(scoped or key == "analysis")
@@ -299,7 +303,7 @@ class MainWindow(QMainWindow):
 
     def _manual_refresh(self) -> None:
         self.flush_requested.emit()
-        self.refresh()
+        self.refresh(force=True)
         self.show_status_message("数据已刷新")
 
     def show_status_message(self, message: str, timeout_ms: int = 2400) -> None:
@@ -341,15 +345,28 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key].setIcon(line_icon(icon, p.text2, 18, checked_color=p.accent_text))
         self.refresh_button.setIcon(line_icon("refresh", p.text2, 16))
         self._update_pause_icon()
-        self.refresh()  # rich-text labels embed colours
+        self._rendered_token.clear()
+        self.refresh(force=True)  # rich-text labels embed colours
 
-    def refresh(self) -> None:
-        """Refresh only what the user can currently see."""
+    def refresh(self, force: bool = False) -> None:
+        """Refresh only what the user can currently see, skipping redundant SQL."""
         if not self.isVisible() or self.isMinimized():
             return  # showEvent / changeEvent refresh again when it becomes visible
-        self.status_count.setText(format_count(self.stats.today_brief()[0]))
+        rev = self.repo.revision
+        today_key = datetime.now().strftime("%Y-%m-%d")
+        sidebar_token = (rev, today_key)
+        if force or self._sidebar_token != sidebar_token:
+            if self._sidebar_token and self._sidebar_token[1] != today_key:
+                self._update_titles()
+            self.status_count.setText(format_count(self.stats.today_brief()[0]))
+            self._sidebar_token = sidebar_token
         self._update_status_sub()
-        self.pages[self.current_page_key()].refresh(self._scope)
+
+        key = self.current_page_key()
+        page_token = (rev, self._scope, today_key)
+        if force or key == "settings" or self._rendered_token.get(key) != page_token:
+            self.pages[key].refresh(self._scope)
+            self._rendered_token[key] = page_token
 
     # ------------------------------------------------------------- data tasks
 

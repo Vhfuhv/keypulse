@@ -17,8 +17,10 @@ class Period:
 
 
 # Every scope is aligned to whole days, so day-level questions are answered
-# from the daily rollup tables and minute-level ones from ``minute_totals``.
+# from the daily rollup tables, hourly/punch-card ones from ``hourly_totals``,
+# and minute-level ones from ``minute_totals``.
 DAY = "day"
+HOUR = "hour_start"
 MINUTE = "minute_start"
 
 # Categories for ``kind_breakdown``, in display order.
@@ -58,26 +60,53 @@ class StatsService:
             return Period(_fmt(start), _fmt(end))
         return Period(None, None)
 
-    def summary(self, scope: Scope, now: datetime | None = None) -> dict:
+    def summary(self, scope: Scope, now: datetime | None = None, include_peak: bool = True) -> dict:
         now = now or datetime.now()
         period = self.period(scope, now=now)
         day_where, day_params = _where(period, DAY, "count > 0"), _params(period, DAY)
         minute_where, minute_params = _where(period, MINUTE, "count > 0"), _params(period, MINUTE)
 
-        totals = self.repo.fetchall(
+        # One compact scan of daily_key_counts derives totals, key rankings,
+        # heatmap counts, and category composition together.
+        key_rows = self.repo.fetchall(
             f"""
-            SELECT COALESCE(SUM(count), 0) AS total,
-                   COUNT(DISTINCT key_code) AS unique_keys,
-                   COUNT(DISTINCT day) AS active_days,
-                   COALESCE(SUM(CASE WHEN key_code = 'Backspace' THEN count ELSE 0 END), 0) AS backspace,
-                   COALESCE(SUM(CASE WHEN key_code = 'Delete' THEN count ELSE 0 END), 0) AS delete_count
+            SELECT key_code,
+                   MAX(key_label) AS key_label,
+                   MAX(key_type) AS key_type,
+                   SUM(count) AS total
             FROM daily_key_counts {day_where}
+            GROUP BY key_code
+            HAVING total > 0
             """,
             day_params,
-        )[0]
-        total = int(totals["total"])
-        backspace = int(totals["backspace"])
-        delete_count = int(totals["delete_count"])
+        )
+        total = 0
+        backspace = 0
+        delete_count = 0
+        heatmap: dict[str, int] = {}
+        by_label: dict[str, int] = {}
+        categories = dict.fromkeys(KIND_CATEGORIES, 0)
+        for row in key_rows:
+            code = row["key_code"]
+            label = row["key_label"]
+            kind = row["key_type"]
+            count = int(row["total"])
+            total += count
+            heatmap[code] = count
+            by_label[label] = by_label.get(label, 0) + count
+            categories[_kind_category(code, kind)] += count
+            if code == "Backspace":
+                backspace += count
+            elif code == "Delete":
+                delete_count += count
+
+        top_key = min(by_label.items(), key=lambda kv: (-kv[1], kv[0])) if by_label else ("-", 0)
+        least_key = min(by_label.items(), key=lambda kv: (kv[1], kv[0])) if by_label else ("-", 0)
+
+        active_days = self._scalar(
+            f"SELECT COUNT(DISTINCT day) FROM daily_key_counts {day_where}",
+            day_params,
+        )
         active_minutes = self._scalar(
             f"SELECT COUNT(*) FROM minute_totals {minute_where}",
             minute_params,
@@ -90,24 +119,28 @@ class StatsService:
             f"SELECT COALESCE(SUM(count), 0) FROM daily_symbol_counts {day_where}",
             day_params,
         )
-        peak = self.repo.fetchall(
-            f"""
-            SELECT minute_start, count AS total
-            FROM minute_totals {minute_where}
-            ORDER BY total DESC, minute_start ASC
-            LIMIT 1
-            """,
-            minute_params,
+        peak = (
+            self.repo.fetchall(
+                f"""
+                SELECT minute_start, count AS total
+                FROM minute_totals {minute_where}
+                ORDER BY total DESC, minute_start ASC
+                LIMIT 1
+                """,
+                minute_params,
+            )
+            if include_peak
+            else []
         )
         return {
             "total": total,
-            "unique_keys": int(totals["unique_keys"]),
+            "unique_keys": len(heatmap),
             "active_minutes": active_minutes,
-            "active_days": int(totals["active_days"]),
+            "active_days": active_days,
             "combo_total": combo_total,
             "symbol_total": symbol_total,
-            "top_key": _first_name_count(self.top_keys(scope, 1, now=now)),
-            "least_key": _first_name_count(self.least_keys(scope, 1, now=now)),
+            "top_key": top_key,
+            "least_key": least_key,
             "top_combo": _first_name_count(self.top_combos(scope, 1, now=now)),
             "top_symbol": _first_name_count(self.top_symbols(scope, 1, now=now)),
             "backspace": backspace,
@@ -115,6 +148,8 @@ class StatsService:
             # Both Backspace and Delete count as "deleting".
             "delete_rate": ((backspace + delete_count) / total) if total else 0,
             "peak_minute": (peak[0]["minute_start"], peak[0]["total"]) if peak else ("-", 0),
+            "heatmap": heatmap,
+            "kind_breakdown": list(categories.items()),
         }
 
     def today_brief(self, now: datetime | None = None) -> tuple[int, tuple[str, int]]:
@@ -215,12 +250,12 @@ class StatsService:
             row["hour"]: row["total"]
             for row in self.repo.fetchall(
                 f"""
-                SELECT substr(minute_start, 12, 2) AS hour, SUM(count) AS total
-                FROM minute_totals {_where(period, MINUTE, 'count > 0')}
+                SELECT substr(hour_start, 12, 2) AS hour, SUM(count) AS total
+                FROM hourly_totals {_where(period, HOUR, 'count > 0')}
                 GROUP BY hour
                 ORDER BY hour
                 """,
-                _params(period, MINUTE),
+                _params(period, HOUR),
             )
         }
         return [(f"{hour:02d}:00", int(totals.get(f"{hour:02d}", 0))) for hour in range(24)]
@@ -341,11 +376,11 @@ class StatsService:
         grid = [[0] * 24 for _ in range(7)]
         for row in self.repo.fetchall(
             """
-            SELECT CAST(strftime('%w', minute_start) AS INTEGER) AS weekday,
-                   CAST(substr(minute_start, 12, 2) AS INTEGER) AS hour,
+            SELECT CAST(strftime('%w', hour_start) AS INTEGER) AS weekday,
+                   CAST(substr(hour_start, 12, 2) AS INTEGER) AS hour,
                    SUM(count) AS total
-            FROM minute_totals
-            WHERE minute_start >= ? AND minute_start < ? AND count > 0
+            FROM hourly_totals
+            WHERE hour_start >= ? AND hour_start < ? AND count > 0
             GROUP BY weekday, hour
             """,
             (_fmt(start), _fmt(end)),
@@ -375,10 +410,23 @@ class StatsService:
             prev_start = start.replace(year=start.year - 1)
         elapsed = now.replace(second=0, microsecond=0) - start + timedelta(minutes=1)
         prev_end = min(prev_start + max(timedelta(minutes=1), elapsed), start)
-        total = self._scalar(
-            "SELECT COALESCE(SUM(count), 0) FROM minute_totals WHERE minute_start >= ? AND minute_start < ?",
-            (_fmt(prev_start), _fmt(prev_end)),
-        )
+        # Sum completed days from daily_key_counts and only scan minute_totals
+        # for the partial trailing day (avoids scanning whole-year minute rows).
+        full_end_day = prev_end.replace(hour=0, minute=0, second=0, microsecond=0)
+        total = 0
+        if full_end_day > prev_start:
+            total += self._scalar(
+                "SELECT COALESCE(SUM(count), 0) FROM daily_key_counts WHERE day >= ? AND day < ?",
+                (prev_start.strftime("%Y-%m-%d"), full_end_day.strftime("%Y-%m-%d")),
+            )
+            partial_start = full_end_day
+        else:
+            partial_start = prev_start
+        if prev_end > partial_start:
+            total += self._scalar(
+                "SELECT COALESCE(SUM(count), 0) FROM minute_totals WHERE minute_start >= ? AND minute_start < ?",
+                (_fmt(partial_start), _fmt(prev_end)),
+            )
         return total or None
 
     def kind_breakdown(self, scope: Scope, now: datetime | None = None) -> list[tuple[str, int]]:

@@ -21,6 +21,7 @@ class KeysPage(Page):
         self.order = "most"
         self.scope = "today"
         self._unused = 0
+        self._counts: dict[str, int] = {}
         layout = str(config.get("keyboard_layout", "87")) if config else "87"
         self.layout_name = layout if layout in LAYOUTS else "87"
 
@@ -76,28 +77,34 @@ class KeysPage(Page):
         self._refresh_keys()
 
     def set_keyboard_layout(self, name: str) -> None:
-        if name not in LAYOUTS:
+        if name not in LAYOUTS or name == self.layout_name:
             return
         self.layout_name = name
         self.layout_switch.set_value(name)
         if self.config:
             self.config.set("keyboard_layout", name)
         self.heatmap.set_layout(name)
-        self.refresh(self.scope)
+        self._apply_heatmap_counts()
 
-    def refresh(self, scope: str) -> None:
-        self.scope = scope
-        label = SCOPE_LABELS[scope]
+    def _apply_heatmap_counts(self) -> None:
+        label = SCOPE_LABELS[self.scope]
         keys = LAYOUTS[self.layout_name]
         codes = {key.code for key in keys}
-        counts = self.stats.heatmap_counts(scope)
-        total = sum(counts.values())
-        used = sum(1 for code, count in counts.items() if code in codes and count > 0)
+        total = sum(self._counts.values())
+        used = sum(1 for code, count in self._counts.items() if code in codes and count > 0)
         self.heat_card.set_subtitle(
             f"{LAYOUT_NAMES[self.layout_name]} · {label}共 {format_count(total)} 次 · 用到了 {used} 个键"
         )
-        self.heatmap.set_counts(counts)
+        self.heatmap.set_counts(self._counts)
         self._unused = len(keys) - used
+        show_note = self.order == "least" and bool(self.keys_list.rows) and self._unused > 0
+        self.unused_note.setText(f"另有 {self._unused} 个键{label}一次也没按过" if show_note else "")
+        self.unused_note.setVisible(show_note)
+
+    def refresh(self, scope: str) -> None:
+        self.scope = scope
+        self._counts = self.stats.heatmap_counts(scope)
+        self._apply_heatmap_counts()
         self._refresh_keys()
         self.combos_list.set_rows([RankRow(name, count, keycaps=True) for name, count in self.stats.top_combos(scope, 8)])
         self.symbols_list.set_rows([

@@ -6,8 +6,23 @@ from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QToolTip
 
+from app.stats.ergonomics import finger_for_key, finger_label
+from app.ui.theme import _best_ink, mix
 from app.ui.widgets.calendar_heatmap import KEY_LIMITS, heat_level
 from app.ui.widgets.common import ThemedWidget, compact_count, format_count, pixel_font
+
+# Soft per-finger hues used when the keyboard view is switched to "finger" mode.
+FINGER_ZONE_COLORS = {
+    "L5": "#E5484D",
+    "L4": "#DD6B20",
+    "L3": "#C99A06",
+    "L2": "#16A34A",
+    "THUMB": "#64748B",
+    "R2": "#0E9484",
+    "R3": "#3B6CF6",
+    "R4": "#6556E8",
+    "R5": "#D6336C",
+}
 
 
 @dataclass(frozen=True)
@@ -98,6 +113,7 @@ class KeyboardHeatmap(ThemedWidget):
         self.counts: dict[str, int] = {}
         self._total = 0
         self._hover_code: str | None = None
+        self.mode = "heat"  # "heat" | "finger"
         self.keys = LAYOUTS.get(layout, LAYOUT_87)
         self._layout_w, self._layout_h = layout_size(self.keys)
         self._unit_val = 1.0
@@ -105,6 +121,11 @@ class KeyboardHeatmap(ThemedWidget):
         self.setMouseTracking(True)
         self.setMinimumWidth(560)
         self._rebuild_geometry()
+
+    def set_mode(self, mode: str) -> None:
+        if mode in ("heat", "finger") and mode != self.mode:
+            self.mode = mode
+            self.update()
 
     def set_layout(self, layout: str) -> None:
         self.keys = LAYOUTS.get(layout, LAYOUT_87)
@@ -157,24 +178,35 @@ class KeyboardHeatmap(ThemedWidget):
             rect = self._rects[key.code]
             count = self.counts.get(key.code, 0)
             level = heat_level(count, top, KEY_LIMITS)
-            if level == 0:
+            if self.mode == "finger":
+                zone = finger_for_key(key.code)
+                base_hex = FINGER_ZONE_COLORS.get(zone or "", pal.border_strong)
+                strength = (0.28 + 0.12 * level) if count else (0.18 if pal.dark else 0.14)
+                bg = mix(base_hex, pal.surface, strength)
+                painter.setPen(QPen(mix(base_hex, pal.border, 0.45), 1))
+                painter.setBrush(bg)
+                painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+                text_color = QColor(_best_ink(bg))
+            elif level == 0:
                 painter.setPen(QPen(pal.c("border"), 1))
                 painter.setBrush(pal.c("surface2"))
                 painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+                text_color = pal.heat_text(0)
             else:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(pal.heat(level))
                 painter.drawRoundedRect(rect, radius, radius)
+                text_color = pal.heat_text(level)
             if key.code == self._hover_code:
                 hover_rect = rect
 
-            painter.setPen(pal.heat_text(level))
-            painter.setFont(self._fitted(label_font if level else idle_font, key.label, rect.width() - 10, min_px=10))
+            painter.setPen(text_color)
+            painter.setFont(self._fitted(label_font if (level or self.mode == "finger") else idle_font, key.label, rect.width() - 10, min_px=10))
             inner = rect.adjusted(6, 4, -6, -4)
             if show_counts:
                 painter.drawText(inner, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, key.label)
                 if count:
-                    color = QColor(pal.heat_text(level))
+                    color = QColor(text_color)
                     color.setAlpha(205)
                     painter.setPen(color)
                     text = format_key_count(count, compact)
@@ -215,9 +247,11 @@ class KeyboardHeatmap(ThemedWidget):
             count = self.counts.get(key.code, 0)
             total = self._total or 1
             side = "（右）" if key.code in RIGHT_SIDE else ""
+            finger = finger_label(key.code)
+            finger_prefix = f"{finger} · " if finger else ""
             QToolTip.showText(
                 self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)),
-                f"{key.tip or key.label}{side}\n{format_count(count)} 次 · {count / total * 100:.1f}%",
+                f"{key.tip or key.label}{side}\n{finger_prefix}{format_count(count)} 次 · {count / total * 100:.1f}%",
                 self,
             )
         else:

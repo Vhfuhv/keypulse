@@ -14,6 +14,7 @@ from app.input.keyboard_listener import KeyEventAggregator
 from app.reminder import BreakReminder
 from app.settings import autostart
 from app.settings.config import ConfigManager
+from app.stats.ergonomics import ergonomic_breakdown, finger_label
 from app.ui.theme import ACCENT_PRESETS, build_palette, contrast_ratio
 from app.ui.widgets.calendar_heatmap import calendar_weeks
 from app.ui.widgets.keyboard_heatmap import format_key_count
@@ -237,6 +238,33 @@ class WidgetFormattingTests(unittest.TestCase):
         self.assertEqual(calendar_weeks(2026), 53)
         # 2040 is a leap year starting on Sunday -> spans 54 Monday-aligned columns.
         self.assertEqual(calendar_weeks(2040), 54)
+
+
+class ErgonomicsTests(unittest.TestCase):
+    def test_ergonomic_breakdown_splits_hands_fingers_and_pinky_share(self) -> None:
+        counts = {
+            "ControlLeft": 20,   # L5
+            "KeyA": 10,          # L5
+            "Space": 30,         # THUMB
+            "Backspace": 25,     # R5
+            "KeyJ": 15,          # R2
+            "UnknownMedia": 99,  # unmapped
+        }
+        result = ergonomic_breakdown(counts)
+        self.assertEqual(result["mapped_total"], 100)
+        self.assertEqual(result["unmapped_total"], 99)
+        self.assertEqual(dict(result["hands"]), {"左手": 30, "拇指 · 空格": 30, "右手": 40})
+        self.assertEqual(result["busiest"].code, "L5")  # L5=30, THUMB=30 -> first max is L5
+        self.assertAlmostEqual(result["pinky_share"], 0.55)
+        self.assertEqual(finger_label("ShiftRight"), "右小指")
+        self.assertEqual(finger_label("NumpadEnter"), "右小指")
+
+    def test_ergonomic_breakdown_handles_empty_counts(self) -> None:
+        result = ergonomic_breakdown({})
+        self.assertEqual(result["mapped_total"], 0)
+        self.assertIsNone(result["busiest"])
+        self.assertEqual(result["pinky_share"], 0.0)
+        self.assertEqual(len(result["fingers"]), 9)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,11 @@ from __future__ import annotations
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.settings.config import ConfigManager
+from app.stats.ergonomics import ergonomic_breakdown
 from app.stats.service import StatsService
 from app.ui.pages.base import SCOPE_LABELS, Page
 from app.ui.widgets.common import Card, Segmented, format_count
+from app.ui.widgets.ergonomics import ErgonomicPanel
 from app.ui.widgets.keyboard_heatmap import LAYOUTS, HeatLegend, KeyboardHeatmap
 from app.ui.widgets.rank_list import RankList, RankRow
 
@@ -29,8 +31,12 @@ class KeysPage(Page):
         header.setObjectName("Transparent")
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(16)
-        header_layout.addWidget(HeatLegend())
+        header_layout.setSpacing(12)
+        self.heat_legend = HeatLegend()
+        header_layout.addWidget(self.heat_legend)
+        self.mode_switch = Segmented([("heat", "热度"), ("finger", "指法")], "heat", small=True)
+        self.mode_switch.changed.connect(self.set_heatmap_mode)
+        header_layout.addWidget(self.mode_switch)
         self.layout_switch = Segmented([("87", "87 键"), ("104", "104 键")], self.layout_name, small=True)
         self.layout_switch.changed.connect(self.set_keyboard_layout)
         header_layout.addWidget(self.layout_switch)
@@ -38,6 +44,11 @@ class KeysPage(Page):
         self.heatmap = KeyboardHeatmap(self.layout_name)
         self.heat_card.body.addWidget(self.heatmap)
         self.layout_.addWidget(self.heat_card)
+
+        self.ergo_card = Card("左右手与手指负荷", "按标准盲打指法估算，仅供参考")
+        self.ergo_panel = ErgonomicPanel()
+        self.ergo_card.body.addWidget(self.ergo_panel)
+        self.layout_.addWidget(self.ergo_card)
 
         row = QHBoxLayout()
         row.setSpacing(16)
@@ -76,6 +87,10 @@ class KeysPage(Page):
         self.order_switch.set_value(order)
         self._refresh_keys()
 
+    def set_heatmap_mode(self, mode: str) -> None:
+        self.heatmap.set_mode(mode)
+        self.heat_legend.setVisible(mode == "heat")
+
     def set_keyboard_layout(self, name: str) -> None:
         if name not in LAYOUTS or name == self.layout_name:
             return
@@ -96,6 +111,15 @@ class KeysPage(Page):
             f"{LAYOUT_NAMES[self.layout_name]} · {label}共 {format_count(total)} 次 · 用到了 {used} 个键"
         )
         self.heatmap.set_counts(self._counts)
+        ergo = ergonomic_breakdown(self._counts)
+        self.ergo_panel.set_data(ergo)
+        busiest = ergo["busiest"]
+        if busiest:
+            self.ergo_card.set_subtitle(
+                f"按标准盲打指法估算，仅供参考 · 最高负荷：{busiest.label} ({busiest.share * 100:.1f}%)"
+            )
+        else:
+            self.ergo_card.set_subtitle("按标准盲打指法估算，仅供参考")
         self._unused = len(keys) - used
         show_note = self.order == "least" and bool(self.keys_list.rows) and self._unused > 0
         self.unused_note.setText(f"另有 {self._unused} 个键{label}一次也没按过" if show_note else "")

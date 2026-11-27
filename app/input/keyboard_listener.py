@@ -53,6 +53,10 @@ class KeyEventAggregator:
         with self._lock:
             self._session_start = self._last_press = None
 
+    def set_session_gap(self, seconds: float) -> None:
+        with self._lock:
+            self.session_gap = max(1.0, float(seconds))
+
     def reset_input_state(self) -> None:
         """Clear held keys/modifiers (e.g. after sleep/resume or hook restart)."""
         with self._lock:
@@ -66,7 +70,9 @@ class KeyEventAggregator:
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = paused
-            if not paused:
+            if paused:
+                self._session_start = self._last_press = None
+            else:
                 self._forget_released_keys(except_vk=-1)
                 self.combo_tracker.sync_with_keyboard()
 

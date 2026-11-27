@@ -38,18 +38,27 @@ class BreakReminder(QObject):
         self.timer.timeout.connect(self.check)
         self.apply_settings()
 
+    _ACTIVE_WINDOW_SECONDS = 60.0
+
     @property
     def enabled(self) -> bool:
         return bool(self.config.get("break_reminder", True))
 
+    def _safe_minutes(self, key: str, default: int) -> int:
+        try:
+            return max(1, int(self.config.get(key, default)))
+        except (TypeError, ValueError):
+            return default
+
     def work_seconds(self) -> float:
-        return max(1, int(self.config.get("break_work_minutes", 50))) * 60
+        return self._safe_minutes("break_work_minutes", 50) * 60
 
     def rest_seconds(self) -> float:
-        return max(1, int(self.config.get("break_rest_minutes", 5))) * 60
+        return self._safe_minutes("break_rest_minutes", 5) * 60
 
     def apply_settings(self) -> None:
-        self.aggregator.session_gap = self.rest_seconds()
+        self.aggregator.set_session_gap(self.rest_seconds())
+        self.aggregator.reset_session()
         self._session = self._next_due = None
         if self.enabled:
             self.timer.start()
@@ -67,6 +76,9 @@ class BreakReminder(QObject):
         if start != self._session:
             self._session = start
             self._next_due = start + self.work_seconds()
+        # Do not nag the user if they have already stepped away from the keyboard.
+        if now - last > self._ACTIVE_WINDOW_SECONDS:
+            return
         if self._next_due is not None and now >= self._next_due:
-            self.due.emit(int((now - start) // 60))
+            self.due.emit(max(1, int((last - start) // 60)))
             self._next_due = now + self.work_seconds()

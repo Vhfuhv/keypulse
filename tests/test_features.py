@@ -81,6 +81,20 @@ class BreakReminderTests(unittest.TestCase):
         self.reminder.apply_settings()
         self.assertEqual(self.agg.session_gap, 600)
 
+    def test_idle_user_already_resting_is_not_reminded(self) -> None:
+        self.type_for(46)
+        # User stops typing for 4 minutes (< 5 min rest gap): should not nag at minute 50.
+        self.clock.now += 4 * 60
+        self.reminder.check()
+        self.assertEqual(self.fired, [])
+
+    def test_changing_settings_does_not_immediately_fire_stale_session(self) -> None:
+        self.type_for(45)
+        self.config.set("break_work_minutes", 30)
+        self.reminder.apply_settings()
+        self.reminder.check()
+        self.assertEqual(self.fired, [])
+
 
 class AutostartCommandTests(unittest.TestCase):
     def test_source_command_uses_windowless_launcher(self) -> None:

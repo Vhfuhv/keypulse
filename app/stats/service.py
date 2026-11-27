@@ -35,8 +35,8 @@ class StatsService:
     def __init__(self, repo: StatsRepository) -> None:
         self.repo = repo
 
-    def period(self, scope: Scope) -> Period:
-        now = datetime.now()
+    def period(self, scope: Scope, now: datetime | None = None) -> Period:
+        now = now or datetime.now()
         if scope == "today":
             start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             end = start + timedelta(days=1)
@@ -58,10 +58,11 @@ class StatsService:
             return Period(_fmt(start), _fmt(end))
         return Period(None, None)
 
-    def summary(self, scope: Scope) -> dict:
-        period = self.period(scope)
-        day_where, day_params = _where(period, DAY), _params(period, DAY)
-        minute_where, minute_params = _where(period, MINUTE), _params(period, MINUTE)
+    def summary(self, scope: Scope, now: datetime | None = None) -> dict:
+        now = now or datetime.now()
+        period = self.period(scope, now=now)
+        day_where, day_params = _where(period, DAY, "count > 0"), _params(period, DAY)
+        minute_where, minute_params = _where(period, MINUTE, "count > 0"), _params(period, MINUTE)
 
         totals = self.repo.fetchall(
             f"""
@@ -78,7 +79,7 @@ class StatsService:
         backspace = int(totals["backspace"])
         delete_count = int(totals["delete_count"])
         active_minutes = self._scalar(
-            f"SELECT COUNT(*) FROM minute_totals {_where(period, MINUTE, 'count > 0')}",
+            f"SELECT COUNT(*) FROM minute_totals {minute_where}",
             minute_params,
         )
         combo_total = self._scalar(
@@ -93,7 +94,7 @@ class StatsService:
             f"""
             SELECT minute_start, count AS total
             FROM minute_totals {minute_where}
-            ORDER BY total DESC
+            ORDER BY total DESC, minute_start ASC
             LIMIT 1
             """,
             minute_params,
@@ -105,10 +106,10 @@ class StatsService:
             "active_days": int(totals["active_days"]),
             "combo_total": combo_total,
             "symbol_total": symbol_total,
-            "top_key": _first_name_count(self.top_keys(scope, 1)),
-            "least_key": _first_name_count(self.least_keys(scope, 1)),
-            "top_combo": _first_name_count(self.top_combos(scope, 1)),
-            "top_symbol": _first_name_count(self.top_symbols(scope, 1)),
+            "top_key": _first_name_count(self.top_keys(scope, 1, now=now)),
+            "least_key": _first_name_count(self.least_keys(scope, 1, now=now)),
+            "top_combo": _first_name_count(self.top_combos(scope, 1, now=now)),
+            "top_symbol": _first_name_count(self.top_symbols(scope, 1, now=now)),
             "backspace": backspace,
             "delete_count": delete_count,
             # Both Backspace and Delete count as "deleting".
@@ -116,102 +117,106 @@ class StatsService:
             "peak_minute": (peak[0]["minute_start"], peak[0]["total"]) if peak else ("-", 0),
         }
 
-    def today_brief(self) -> tuple[int, tuple[str, int]]:
+    def today_brief(self, now: datetime | None = None) -> tuple[int, tuple[str, int]]:
         """Cheap subset of ``summary("today")`` for the tray menu."""
-        period = self.period("today")
+        now = now or datetime.now()
+        period = self.period("today", now=now)
         total = self._scalar(
-            f"SELECT COALESCE(SUM(count), 0) FROM daily_key_counts {_where(period, DAY)}",
+            f"SELECT COALESCE(SUM(count), 0) FROM daily_key_counts {_where(period, DAY, 'count > 0')}",
             _params(period, DAY),
         )
-        return total, _first_name_count(self.top_keys("today", 1))
+        return total, _first_name_count(self.top_keys("today", 1, now=now))
 
-    def top_keys(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
-        period = self.period(scope)
+    def top_keys(self, scope: Scope, limit: int = 20, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period(scope, now=now)
         return [
-            (row["key_label"], row["total"])
+            (row["key_label"], int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT key_label, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
-                GROUP BY key_code
-                ORDER BY total DESC
-                LIMIT ?
-                """,
-                (*_params(period, DAY), limit),
-            )
-        ]
-
-    def least_keys(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
-        period = self.period(scope)
-        return [
-            (row["key_label"], row["total"])
-            for row in self.repo.fetchall(
-                f"""
-                SELECT key_label, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
-                GROUP BY key_code
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
+                GROUP BY key_label
                 HAVING total > 0
-                ORDER BY total ASC
+                ORDER BY total DESC, key_label ASC
                 LIMIT ?
                 """,
                 (*_params(period, DAY), limit),
             )
         ]
 
-    def top_combos(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
-        period = self.period(scope)
+    def least_keys(self, scope: Scope, limit: int = 20, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period(scope, now=now)
         return [
-            (row["combo_name"], row["total"])
+            (row["key_label"], int(row["total"]))
+            for row in self.repo.fetchall(
+                f"""
+                SELECT key_label, SUM(count) AS total
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
+                GROUP BY key_label
+                HAVING total > 0
+                ORDER BY total ASC, key_label ASC
+                LIMIT ?
+                """,
+                (*_params(period, DAY), limit),
+            )
+        ]
+
+    def top_combos(self, scope: Scope, limit: int = 20, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period(scope, now=now)
+        return [
+            (row["combo_name"], int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT combo_name, SUM(count) AS total
-                FROM daily_combo_counts {_where(period, DAY)}
+                FROM daily_combo_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY combo_name
-                ORDER BY total DESC
+                HAVING total > 0
+                ORDER BY total DESC, combo_name ASC
                 LIMIT ?
                 """,
                 (*_params(period, DAY), limit),
             )
         ]
 
-    def top_symbols(self, scope: Scope, limit: int = 20) -> list[tuple[str, int]]:
-        period = self.period(scope)
+    def top_symbols(self, scope: Scope, limit: int = 20, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period(scope, now=now)
         return [
-            (row["symbol"], row["total"])
+            (row["symbol"], int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT symbol, SUM(count) AS total
-                FROM daily_symbol_counts {_where(period, DAY)}
+                FROM daily_symbol_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY symbol
-                ORDER BY total DESC
+                HAVING total > 0
+                ORDER BY total DESC, symbol ASC
                 LIMIT ?
                 """,
                 (*_params(period, DAY), limit),
             )
         ]
 
-    def heatmap_counts(self, scope: Scope) -> dict[str, int]:
-        period = self.period(scope)
+    def heatmap_counts(self, scope: Scope, now: datetime | None = None) -> dict[str, int]:
+        period = self.period(scope, now=now)
         return {
-            row["key_code"]: row["total"]
+            row["key_code"]: int(row["total"])
             for row in self.repo.fetchall(
                 f"""
                 SELECT key_code, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY key_code
                 """,
                 _params(period, DAY),
             )
         }
 
-    def hourly_counts(self, scope: Scope) -> list[tuple[str, int]]:
-        period = self.period(scope)
+    def hourly_counts(self, scope: Scope, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period(scope, now=now)
         totals = {
             row["hour"]: row["total"]
             for row in self.repo.fetchall(
                 f"""
                 SELECT substr(minute_start, 12, 2) AS hour, SUM(count) AS total
-                FROM minute_totals {_where(period, MINUTE)}
+                FROM minute_totals {_where(period, MINUTE, 'count > 0')}
                 GROUP BY hour
                 ORDER BY hour
                 """,
@@ -220,34 +225,36 @@ class StatsService:
         }
         return [(f"{hour:02d}:00", int(totals.get(f"{hour:02d}", 0))) for hour in range(24)]
 
-    def trend_counts(self, scope: Scope) -> list[tuple[str, int]]:
+    def trend_counts(self, scope: Scope, now: datetime | None = None) -> list[tuple[str, int]]:
         """Return the appropriate x-axis granularity for the selected scope."""
+        now = now or datetime.now()
         if scope == "today":
-            return self.hourly_counts(scope)
+            return self.hourly_counts(scope, now=now)
         if scope == "week":
-            start = _parse_period_start(self.period(scope))
+            start = _parse_period_start(self.period(scope, now=now))
             return self._daily_series(start, 7)
         if scope == "month":
-            start = _parse_period_start(self.period(scope))
+            start = _parse_period_start(self.period(scope, now=now))
             end = start.replace(day=28) + timedelta(days=4)
             end = end.replace(day=1)
             return self._daily_series(start, (end - start).days)
         if scope == "year":
-            start = _parse_period_start(self.period(scope))
+            start = _parse_period_start(self.period(scope, now=now))
             return self._monthly_series(start)
-        return self.hourly_counts(scope)
+        return self.hourly_counts(scope, now=now)
 
-    def top_days(self, scope: Scope, limit: int = 5) -> list[tuple[str, int]]:
+    def top_days(self, scope: Scope, limit: int = 5, now: datetime | None = None) -> list[tuple[str, int]]:
         if scope not in ("week", "month", "year"):
             raise ValueError("top_days only supports week, month, or year scopes")
-        period = self.period(scope)
+        period = self.period(scope, now=now)
         return [
             (_day_label(row["day"], scope), int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT day, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY day
+                HAVING total > 0
                 ORDER BY total DESC, day DESC
                 LIMIT ?
                 """,
@@ -255,15 +262,16 @@ class StatsService:
             )
         ]
 
-    def top_months(self, limit: int = 5) -> list[tuple[str, int]]:
-        period = self.period("year")
+    def top_months(self, limit: int = 5, now: datetime | None = None) -> list[tuple[str, int]]:
+        period = self.period("year", now=now)
         return [
             (_month_label(row["month"]), int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT substr(day, 1, 7) AS month, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY month
+                HAVING total > 0
                 ORDER BY total DESC, month DESC
                 LIMIT ?
                 """,
@@ -300,30 +308,36 @@ class StatsService:
             for row in self.repo.fetchall(
                 f"""
                 SELECT {expression} AS bucket, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY bucket
                 """,
                 _params(period, DAY),
             )
         }
 
-    def daily_counts(self, days: int = 30) -> list[tuple[str, int]]:
-        start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
-        period = Period(_fmt(start), None)
+    def daily_counts(self, days: int = 30, now: datetime | None = None) -> list[tuple[str, int]]:
+        days = max(1, int(days))
+        today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = today - timedelta(days=days - 1)
+        period = Period(_fmt(start), _fmt(today + timedelta(days=1)))
         totals = self._bucket_totals(period, "day")
         return [
             ((start + timedelta(days=offset)).strftime("%m-%d"), int(totals.get((start + timedelta(days=offset)).strftime("%Y-%m-%d"), 0)))
             for offset in range(days)
         ]
 
-    def weekday_hour_counts(self, days: int | None = None) -> list[list[int]]:
+    def weekday_hour_counts(self, days: int | None = None, now: datetime | None = None) -> list[list[int]]:
         """7×24 grid (Monday first) of key presses summed by weekday and hour.
 
         ``days`` limits the window to the last N days including today;
         ``None`` means the current calendar year.
         """
-        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        start = today - timedelta(days=days - 1) if days else today.replace(month=1, day=1)
+        today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+        end = today + timedelta(days=1)
+        if days is not None:
+            start = today - timedelta(days=max(1, int(days)) - 1)
+        else:
+            start = today.replace(month=1, day=1)
         grid = [[0] * 24 for _ in range(7)]
         for row in self.repo.fetchall(
             """
@@ -331,26 +345,26 @@ class StatsService:
                    CAST(substr(minute_start, 12, 2) AS INTEGER) AS hour,
                    SUM(count) AS total
             FROM minute_totals
-            WHERE minute_start >= ?
+            WHERE minute_start >= ? AND minute_start < ? AND count > 0
             GROUP BY weekday, hour
             """,
-            (_fmt(start),),
+            (_fmt(start), _fmt(end)),
         ):
             # SQLite counts Sunday as 0; the grid starts on Monday.
             grid[(int(row["weekday"]) + 6) % 7][int(row["hour"])] = int(row["total"])
         return grid
 
-    def previous_total(self, scope: Scope) -> int | None:
+    def previous_total(self, scope: Scope, now: datetime | None = None) -> int | None:
         """Total of the previous period up to the same elapsed time.
 
-        Today is compared with yesterday until the same clock time, this week
-        with last week until the same weekday and time, and so on. Returns
+        Today is compared with yesterday until the same clock minute, this week
+        with last week until the same weekday and minute, and so on. Returns
         ``None`` when the previous window has no data to compare against.
         """
         if scope not in ("today", "week", "month", "year"):
             return None
-        now = datetime.now()
-        start = _parse_period_start(self.period(scope))
+        now = now or datetime.now()
+        start = _parse_period_start(self.period(scope, now=now))
         if scope == "today":
             prev_start = start - timedelta(days=1)
         elif scope == "week":
@@ -359,21 +373,22 @@ class StatsService:
             prev_start = (start - timedelta(days=1)).replace(day=1)
         else:
             prev_start = start.replace(year=start.year - 1)
-        prev_end = min(prev_start + (now - start), start)
+        elapsed = now.replace(second=0, microsecond=0) - start + timedelta(minutes=1)
+        prev_end = min(prev_start + max(timedelta(minutes=1), elapsed), start)
         total = self._scalar(
             "SELECT COALESCE(SUM(count), 0) FROM minute_totals WHERE minute_start >= ? AND minute_start < ?",
             (_fmt(prev_start), _fmt(prev_end)),
         )
         return total or None
 
-    def kind_breakdown(self, scope: Scope) -> list[tuple[str, int]]:
+    def kind_breakdown(self, scope: Scope, now: datetime | None = None) -> list[tuple[str, int]]:
         """Key presses grouped into the categories shown on the overview page."""
-        period = self.period(scope)
+        period = self.period(scope, now=now)
         totals = dict.fromkeys(KIND_CATEGORIES, 0)
         for row in self.repo.fetchall(
             f"""
             SELECT key_code, key_type, SUM(count) AS total
-            FROM daily_key_counts {_where(period, DAY)}
+            FROM daily_key_counts {_where(period, DAY, 'count > 0')}
             GROUP BY key_code, key_type
             """,
             _params(period, DAY),
@@ -388,20 +403,20 @@ class StatsService:
         return self._bucket_totals(period, "day")
 
     def first_record_day(self) -> str | None:
-        row = self.repo.fetchall("SELECT MIN(day) FROM daily_key_counts")
+        row = self.repo.fetchall("SELECT MIN(day) FROM daily_key_counts WHERE count > 0")
         return row[0][0] if row and row[0][0] else None
 
-    def top_day_dates(self, scope: Scope, limit: int = 8) -> list[tuple[datetime, int]]:
+    def top_day_dates(self, scope: Scope, limit: int = 8, now: datetime | None = None) -> list[tuple[datetime, int]]:
         """Like ``top_days`` but returns real dates so the UI can format them."""
         if scope not in ("week", "month", "year"):
             raise ValueError("top_day_dates only supports week, month, or year scopes")
-        period = self.period(scope)
+        period = self.period(scope, now=now)
         return [
             (datetime.strptime(row["day"], "%Y-%m-%d"), int(row["total"]))
             for row in self.repo.fetchall(
                 f"""
                 SELECT day, SUM(count) AS total
-                FROM daily_key_counts {_where(period, DAY)}
+                FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                 GROUP BY day
                 HAVING total > 0
                 ORDER BY total DESC, day DESC
@@ -422,7 +437,7 @@ class StatsService:
                 SELECT month, SUM(total) AS total, COUNT(*) AS days
                 FROM (
                     SELECT substr(day, 1, 7) AS month, day, SUM(count) AS total
-                    FROM daily_key_counts {_where(period, DAY)}
+                    FROM daily_key_counts {_where(period, DAY, 'count > 0')}
                     GROUP BY day
                     HAVING total > 0
                 )
@@ -433,16 +448,16 @@ class StatsService:
             )
         ]
 
-    def cleanup_retention(self, days: int) -> None:
+    def cleanup_retention(self, days: int, now: datetime | None = None) -> None:
         if days <= 0:
             return
         # Cut at midnight so minute tables and daily rollups stay consistent.
-        cutoff = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days)
+        cutoff = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days)
         self.repo.delete_before_day(cutoff.strftime("%Y-%m-%d"))
 
     def _scalar(self, query: str, params: tuple = ()) -> int:
         row = self.repo.fetchall(query, params)
-        return int(row[0][0]) if row else 0
+        return int(row[0][0]) if row and row[0][0] is not None else 0
 
 
 def _fmt(value: datetime) -> str:

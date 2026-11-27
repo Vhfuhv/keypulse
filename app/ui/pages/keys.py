@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.settings.config import ConfigManager
 from app.stats.service import StatsService
-from app.ui.pages.base import SCOPE_LABELS, Page, merge_by_label
+from app.ui.pages.base import SCOPE_LABELS, Page
 from app.ui.widgets.common import Card, Segmented, format_count
 from app.ui.widgets.keyboard_heatmap import LAYOUTS, HeatLegend, KeyboardHeatmap
 from app.ui.widgets.rank_list import RankList, RankRow
@@ -106,14 +106,13 @@ class KeysPage(Page):
 
     def _refresh_keys(self) -> None:
         label = SCOPE_LABELS[self.scope]
-        merged = merge_by_label(self.stats.top_keys(self.scope, 500))
         if self.order == "most":
-            rows = merged[:10]
+            rows = self.stats.top_keys(self.scope, 10)
             self.keys_card.set_subtitle(f"{label}使用最多的 10 个键")
         else:
-            rows = list(reversed(merged))[:10]
+            rows = self.stats.least_keys(self.scope, 10)
             self.keys_card.set_subtitle("用过但次数最少的 10 个键")
         self.keys_list.set_rows([RankRow(name, count, keycaps=True) for name, count in rows])
-        show_note = self.order == "least" and bool(merged) and self._unused > 0
+        show_note = self.order == "least" and bool(rows) and self._unused > 0
         self.unused_note.setText(f"另有 {self._unused} 个键{label}一次也没按过" if show_note else "")
         self.unused_note.setVisible(show_note)

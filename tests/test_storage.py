@@ -186,6 +186,51 @@ class DashboardQueryTests(StorageTestCase):
         month_row = next(row for row in months if row[0] == this_month)
         self.assertEqual(month_row[1], 9 + (2 if yesterday[:7] == today[:7] else 0))
 
+    def test_left_and_right_modifiers_match_across_summary_and_rankings(self) -> None:
+        now = datetime(2026, 6, 15, 14, 30, 0)
+        m = "2026-06-15 10:00:00"
+        self.repo.add_buffered_counts(
+            [
+                (m, "ShiftLeft", "Shift", "modifier", 500),
+                (m, "ShiftRight", "Shift", "modifier", 1),
+                (m, "KeyZ", "Z", "letter", 3),
+            ],
+            [],
+            [],
+        )
+        summary = self.stats.summary("today", now=now)
+        self.assertEqual(summary["unique_keys"], 3)
+        self.assertEqual(summary["top_key"], ("Shift", 501))
+        self.assertEqual(summary["least_key"], ("Z", 3))
+        self.assertEqual(self.stats.top_keys("today", 10, now=now), [("Shift", 501), ("Z", 3)])
+        self.assertEqual(self.stats.least_keys("today", 10, now=now), [("Z", 3), ("Shift", 501)])
+
+    def test_previous_total_includes_current_minute_at_midnight(self) -> None:
+        now = datetime(2026, 6, 15, 0, 0, 30)
+        self.repo.add_buffered_counts(
+            [
+                ("2026-06-14 00:00:00", "KeyA", "A", "letter", 12),
+                ("2026-06-14 00:01:00", "KeyA", "A", "letter", 99),
+            ],
+            [],
+            [],
+        )
+        self.assertEqual(self.stats.previous_total("today", now=now), 12)
+
+    def test_weekday_hour_counts_excludes_future_records(self) -> None:
+        now = datetime(2026, 6, 15, 10, 0, 0)  # Monday
+        self.repo.add_buffered_counts(
+            [
+                ("2026-06-15 09:00:00", "KeyA", "A", "letter", 5),
+                ("2026-06-16 09:00:00", "KeyA", "A", "letter", 99),  # future day
+            ],
+            [],
+            [],
+        )
+        grid = self.stats.weekday_hour_counts(7, now=now)
+        self.assertEqual(sum(map(sum, grid)), 5)
+        self.assertEqual(grid[0][9], 5)
+
 
 class UpgradeTests(unittest.TestCase):
     def test_existing_database_is_backfilled(self) -> None:

@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QToolTip
 
 from app.ui.widgets.common import ThemedWidget, compact_count, format_count, pixel_font
@@ -40,12 +40,13 @@ def top_rounded_bar(x: float, y: float, w: float, h: float, r: float) -> QPainte
 
 
 class BarChart(ThemedWidget):
-    PAD_L, PAD_R, PAD_T, PAD_B = 48, 6, 26, 28
+    PAD_L, PAD_R, PAD_T, PAD_B = 48, 16, 26, 28
 
     def __init__(self) -> None:
         super().__init__()
         self.buckets: list[Bucket] = []
         self._hover = -1
+        self._pad_l = float(self.PAD_L)
         self.setMinimumHeight(240)
         self.setMouseTracking(True)
 
@@ -54,8 +55,15 @@ class BarChart(ThemedWidget):
         self._hover = -1
         self.update()
 
+    def _compute_pad_l(self, axis_font: QFont, top: float) -> float:
+        metrics = QFontMetricsF(axis_font)
+        widest = max(metrics.horizontalAdvance(compact_count(top * i / 4)) for i in range(5))
+        return max(float(self.PAD_L), widest + 14.0)
+
     def _plot(self) -> QRectF:
-        return QRectF(self.PAD_L, self.PAD_T, self.width() - self.PAD_L - self.PAD_R, self.height() - self.PAD_T - self.PAD_B)
+        w = max(0.0, self.width() - self._pad_l - self.PAD_R)
+        h = max(0.0, self.height() - self.PAD_T - self.PAD_B)
+        return QRectF(self._pad_l, self.PAD_T, w, h)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         pal = self.pal
@@ -63,9 +71,12 @@ class BarChart(ThemedWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         axis_font = pixel_font(self.font(), 12)
         painter.setFont(axis_font)
-        plot = self._plot()
         values = [b.value or 0 for b in self.buckets]
         top = nice_max(max(values, default=0))
+        self._pad_l = self._compute_pad_l(axis_font, top)
+        plot = self._plot()
+        if plot.width() <= 0 or plot.height() <= 0:
+            return
 
         for i in range(5):
             y = plot.bottom() - plot.height() * i / 4
@@ -99,6 +110,7 @@ class BarChart(ThemedWidget):
             painter.setBrush(pal.accent_mix(7))
             painter.drawRoundedRect(QRectF(plot.left() + slot * self._hover, plot.top(), slot, plot.height()), 4, 4)
 
+        peak_rect: QRectF | None = None
         for i, bucket in enumerate(self.buckets):
             x = plot.left() + slot * i + (slot - bar_w) / 2
             painter.setPen(Qt.PenStyle.NoPen)
@@ -113,13 +125,15 @@ class BarChart(ThemedWidget):
             painter.setBrush(pal.c("accent") if strong else pal.accent_mix(72))
             painter.drawPath(top_rounded_bar(x, plot.bottom() - h, bar_w, h, 4))
             if i == peak:
+                peak_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
+                peak_text = format_count(bucket.value)
+                peak_w = QFontMetricsF(peak_font).horizontalAdvance(peak_text) + 8.0
+                px = max(plot.left(), min(plot.right() - peak_w, x + bar_w / 2 - peak_w / 2))
+                py = max(2.0, plot.bottom() - h - 22)
+                peak_rect = QRectF(px, py, peak_w, 18)
                 painter.setPen(pal.c("accent_text"))
-                painter.setFont(pixel_font(self.font(), 12, QFont.Weight.DemiBold))
-                painter.drawText(
-                    QRectF(x + bar_w / 2 - 50, plot.bottom() - h - 22, 100, 18),
-                    Qt.AlignmentFlag.AlignCenter,
-                    format_count(bucket.value),
-                )
+                painter.setFont(peak_font)
+                painter.drawText(peak_rect, Qt.AlignmentFlag.AlignCenter, peak_text)
                 painter.setFont(axis_font)
 
         active = [v for v in values if v > 0]
@@ -132,36 +146,47 @@ class BarChart(ThemedWidget):
         painter.setPen(pen)
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
         painter.setPen(avg_color)
-        painter.drawText(
-            QRectF(plot.right() - 160, y - 20, 160, 18),
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            f"均值 {format_count(avg)}",
-        )
+        avg_text = f"均值 {format_count(avg)}"
+        avg_w = QFontMetricsF(axis_font).horizontalAdvance(avg_text) + 6.0
+        avg_y = max(2.0, y - 20)
+        avg_rect = QRectF(plot.right() - avg_w, avg_y, avg_w, 18)
+        align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        # Avoid overlapping the peak label when peak is near the right edge or equals avg.
+        if peak_rect is not None and avg_rect.intersects(peak_rect.adjusted(-6, -2, 6, 2)):
+            avg_rect = QRectF(plot.left(), avg_y, avg_w, 18)
+            align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            if avg_rect.intersects(peak_rect.adjusted(-6, -2, 6, 2)):
+                avg_rect = QRectF(plot.right() - avg_w, min(plot.bottom() - 18, y + 3), avg_w, 18)
+                align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        painter.drawText(avg_rect, align, avg_text)
         self._draw_x_labels(painter, plot)
 
     def _draw_x_labels(self, painter: QPainter, plot: QRectF) -> None:
         if not self.buckets:
             return
         painter.setPen(self.pal.c("muted"))
+        metrics = QFontMetricsF(painter.font())
         slot = plot.width() / len(self.buckets)
         for i, bucket in enumerate(self.buckets):
             if bucket.short:
+                w = max(32.0, metrics.horizontalAdvance(bucket.short) + 6.0)
                 cx = plot.left() + slot * i + slot / 2
-                painter.drawText(QRectF(cx - 30, plot.bottom() + 6, 60, 18), Qt.AlignmentFlag.AlignCenter, bucket.short)
+                lx = max(plot.left() - 6.0, min(self.width() - w - 2.0, cx - w / 2))
+                painter.drawText(QRectF(lx, plot.bottom() + 6, w, 18), Qt.AlignmentFlag.AlignCenter, bucket.short)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         plot = self._plot()
-        x = event.position().x()
+        pos = event.position()
         index = -1
-        if self.buckets and plot.left() <= x <= plot.right():
-            index = min(len(self.buckets) - 1, int((x - plot.left()) / (plot.width() / len(self.buckets))))
+        if self.buckets and plot.width() > 0 and plot.contains(pos):
+            index = min(len(self.buckets) - 1, max(0, int((pos.x() - plot.left()) / (plot.width() / len(self.buckets)))))
         if index != self._hover:
             self._hover = index
             self.update()
         if index >= 0:
             bucket = self.buckets[index]
             value = "尚未到来" if bucket.value is None else f"{format_count(bucket.value)} 次"
-            QToolTip.showText(self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)), f"{bucket.full}\n{value}", self)
+            QToolTip.showText(self.mapToGlobal(pos.toPoint() + QPoint(14, 16)), f"{bucket.full}\n{value}", self)
         else:
             QToolTip.hideText()
 
@@ -199,9 +224,13 @@ class Sparkline(ThemedWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        top = max(self.values) or 1
+        peak = max(self.values)
+        if peak <= 0:
+            painter.setPen(QPen(pal.c("border_strong"), 1.2))
+            painter.drawLine(QPointF(0, h - 2), QPointF(w, h - 2))
+            return
         step = w / (len(self.values) - 1)
-        points = [QPointF(i * step, h - 2 - (v / top) * (h - 4)) for i, v in enumerate(self.values)]
+        points = [QPointF(i * step, h - 2 - (v / peak) * (h - 4)) for i, v in enumerate(self.values)]
         fill = QColor(pal.accent)
         fill.setAlpha(36)
         painter.setPen(Qt.PenStyle.NoPen)

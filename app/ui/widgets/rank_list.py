@@ -70,12 +70,16 @@ class RankList(ThemedWidget):
         small_font = pixel_font(base, 12)
         bold_small = pixel_font(base, 12, QFont.Weight.DemiBold)
         caps_font = keycap_font(base)
+        text_m = QFontMetricsF(text_font)
+        small_m = QFontMetricsF(small_font)
+        bold_m = QFontMetricsF(bold_small)
+        value_w = max(float(self.VALUE_W), max(text_m.horizontalAdvance(format_count(r.value)) for r in self.rows) + 8.0)
         label_w = min(self.label_width, self._needed_label_width(text_font, small_font, bold_small, caps_font))
         # Never let the label push the bar below ~40px in narrow cards.
-        label_w = max(40.0, min(label_w, width - self.RANK_W - self.VALUE_W - self.GAP * 3 - 40))
+        label_w = max(40.0, min(label_w, width - self.RANK_W - value_w - self.GAP * 3 - 40))
         label_x = self.RANK_W + self.GAP
         bar_x = label_x + label_w + self.GAP
-        bar_w = max(16.0, width - self.VALUE_W - self.GAP - bar_x)
+        bar_w = max(16.0, width - value_w - self.GAP - bar_x)
 
         for i, row in enumerate(self.rows):
             y = i * self.ROW_H
@@ -83,7 +87,7 @@ class RankList(ThemedWidget):
             if i == self._hover:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(pal.c("surface2"))
-                painter.drawRoundedRect(QRectF(-2, y + 1, width + 4, self.ROW_H - 2), 6, 6)
+                painter.drawRoundedRect(QRectF(0, y + 1, width, self.ROW_H - 2), 6, 6)
 
             rank_rect = QRectF(0, cy - 11, self.RANK_W, 22)
             if self.badges:
@@ -102,20 +106,24 @@ class RankList(ThemedWidget):
             painter.save()
             painter.setClipRect(QRectF(label_x, y, label_w, self.ROW_H))
             x = float(label_x)
+            right_edge = label_x + label_w
             if row.keycaps:
                 x = draw_keycaps(painter, x, cy, split_combo(row.label), pal, caps_font)
             else:
                 painter.setPen(pal.c("text"))
                 painter.setFont(text_font)
-                painter.drawText(QRectF(x, y, label_w, self.ROW_H), Qt.AlignmentFlag.AlignVCenter, row.label)
-                x += QFontMetricsF(text_font).horizontalAdvance(row.label)
-            if row.sub:
+                shown = text_m.elidedText(row.label, Qt.TextElideMode.ElideRight, max(0.0, right_edge - x))
+                painter.drawText(QRectF(x, y, max(0.0, right_edge - x), self.ROW_H), Qt.AlignmentFlag.AlignVCenter, shown)
+                x += text_m.horizontalAdvance(shown)
+            if row.sub and x + 6 < right_edge:
                 painter.setPen(pal.c("muted"))
                 painter.setFont(small_font)
-                painter.drawText(QRectF(x + 6, y, label_w, self.ROW_H), Qt.AlignmentFlag.AlignVCenter, row.sub)
-                x += 6 + QFontMetricsF(small_font).horizontalAdvance(row.sub)
-            if row.tag:
-                tag_w = QFontMetricsF(bold_small).horizontalAdvance(row.tag) + 12
+                avail = max(0.0, right_edge - (x + 6))
+                sub_shown = small_m.elidedText(row.sub, Qt.TextElideMode.ElideRight, avail)
+                painter.drawText(QRectF(x + 6, y, avail, self.ROW_H), Qt.AlignmentFlag.AlignVCenter, sub_shown)
+                x += 6 + small_m.horizontalAdvance(sub_shown)
+            if row.tag and x + 6 < right_edge:
+                tag_w = bold_m.horizontalAdvance(row.tag) + 12
                 tag_rect = QRectF(x + 6, cy - 10, tag_w, 20)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(pal.c("accent_soft"))
@@ -128,14 +136,15 @@ class RankList(ThemedWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(pal.c("surface3"))
             painter.drawRoundedRect(QRectF(bar_x, cy - 3, bar_w, 6), 3, 3)
-            fill = max(6.0, bar_w * row.value / top_value)
-            painter.setBrush(pal.c("accent") if i == highlight else pal.accent_mix(55))
-            painter.drawRoundedRect(QRectF(bar_x, cy - 3, fill, 6), 3, 3)
+            if row.value > 0:
+                fill = max(6.0, bar_w * row.value / top_value)
+                painter.setBrush(pal.c("accent") if i == highlight else pal.accent_mix(55))
+                painter.drawRoundedRect(QRectF(bar_x, cy - 3, fill, 6), 3, 3)
 
             painter.setPen(pal.c("text2"))
             painter.setFont(text_font)
             painter.drawText(
-                QRectF(width - self.VALUE_W, y, self.VALUE_W, self.ROW_H),
+                QRectF(width - value_w, y, value_w, self.ROW_H),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                 format_count(row.value),
             )
@@ -169,6 +178,8 @@ class RankList(ThemedWidget):
                 f"{title}\n{format_count(row.value)} 次",
                 self,
             )
+        else:
+            QToolTip.hideText()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover = -1

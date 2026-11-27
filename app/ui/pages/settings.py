@@ -169,6 +169,7 @@ class SettingsPage(Page):
         self.login_start.toggled.connect(self._set_login_start)
         self.login_tray_only = ToggleSwitch(bool(config.get("autostart_tray_only", True)))
         self.login_tray_only.toggled.connect(self._set_login_tray_only)
+        self.login_tray_only.setEnabled(self.login_start.isChecked())
         if autostart.supported():
             startup.add_row("开机时自动启动", "登录 Windows 后自动运行 KeyPulse，不需要管理员权限", self.login_start)
             startup.add_row("开机启动时不打开窗口", "只在系统托盘里安静运行，需要时再点托盘图标打开", self.login_tray_only)
@@ -193,6 +194,8 @@ class SettingsPage(Page):
         preview = QPushButton("预览提醒")
         preview.setCursor(Qt.CursorShape.PointingHandCursor)
         preview.clicked.connect(self.reminder_preview_requested)
+        self.preview_button = preview
+        self._sync_break_controls()
         rest.add_row("停顿多久算休息过", "中途停下超过这个时长，连续输入时间会重新计算", self.rest_minutes)
         rest.add_row("试一试", "立即弹出一条提醒，看看效果", preview)
         column.addWidget(rest)
@@ -247,6 +250,7 @@ class SettingsPage(Page):
         data.add_row("备份与导入", "安全热备 SQLite 数据库，或将导出的 JSON 数据合并导入", backup_button, import_button)
         path = QLabel(str(config.database_path))
         path.setObjectName("PathLabel")
+        path.setWordWrap(True)
         path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         folder_button = QPushButton(" 打开文件夹")
         folder_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -319,9 +323,18 @@ class SettingsPage(Page):
 
     def refresh(self, scope: str) -> None:
         """Re-read autostart: it can also be changed from Task Manager."""
+        enabled = autostart.is_enabled()
         self.login_start.blockSignals(True)
-        self.login_start.setChecked(autostart.is_enabled())
+        self.login_start.setChecked(enabled)
         self.login_start.blockSignals(False)
+        self.login_tray_only.setEnabled(enabled)
+        self._sync_break_controls()
+
+    def _sync_break_controls(self) -> None:
+        on = self.break_switch.isChecked()
+        self.work_minutes.setEnabled(on)
+        self.rest_minutes.setEnabled(on)
+        self.preview_button.setEnabled(on)
 
     @staticmethod
     def _minutes_combo(options: list[int], current: int) -> ComboBox:
@@ -338,6 +351,7 @@ class SettingsPage(Page):
 
     def _save_break(self, key: str, value) -> None:
         self.config.set(key, value)
+        self._sync_break_controls()
         self.reminder_settings_changed.emit()
 
     def _set_login_start(self, enabled: bool) -> None:

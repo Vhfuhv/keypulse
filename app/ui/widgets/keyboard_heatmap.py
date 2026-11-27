@@ -81,59 +81,80 @@ def layout_size(keys: list[KeyBox]) -> tuple[float, float]:
     return max(k.x + k.w for k in keys), max(k.y + k.h for k in keys)
 
 
+def format_key_count(count: int, compact: bool) -> str:
+    """Format per-key count cleanly without turning millions into '1200k'."""
+    if count >= 1_000_000:
+        return compact_count(count)
+    if compact and count >= 1000:
+        return f"{count / 1000:.1f}k".replace(".0k", "k")
+    return compact_count(count)
+
+
 class KeyboardHeatmap(ThemedWidget):
     PAD = 2.0
 
     def __init__(self, layout: str = "87") -> None:
         super().__init__()
         self.counts: dict[str, int] = {}
+        self._total = 0
         self._hover_code: str | None = None
         self.keys = LAYOUTS.get(layout, LAYOUT_87)
+        self._layout_w, self._layout_h = layout_size(self.keys)
+        self._unit_val = 1.0
+        self._rects: dict[str, QRectF] = {}
         self.setMouseTracking(True)
         self.setMinimumWidth(560)
-        self._sync_height()
+        self._rebuild_geometry()
 
     def set_layout(self, layout: str) -> None:
         self.keys = LAYOUTS.get(layout, LAYOUT_87)
+        self._layout_w, self._layout_h = layout_size(self.keys)
         self._hover_code = None
-        self._sync_height()
+        self._rebuild_geometry()
         self.update()
 
     def set_counts(self, counts: dict[str, int]) -> None:
         self.counts = {str(code): int(count) for code, count in counts.items()}
+        self._total = sum(self.counts.values())
         self.update()
 
-    def _unit(self) -> float:
-        return self.width() / layout_size(self.keys)[0]
-
-    def _sync_height(self) -> None:
-        height = int(self._unit() * layout_size(self.keys)[1]) + 1
+    def _rebuild_geometry(self) -> None:
+        self._unit_val = max(1.0, self.width() / self._layout_w)
+        height = int(self._unit_val * self._layout_h) + 2
         if self.height() != height:
             self.setFixedHeight(height)
+        unit = self._unit_val
+        pad = self.PAD
+        self._rects = {
+            key.code: QRectF(
+                key.x * unit + pad,
+                key.y * unit + pad,
+                key.w * unit - pad * 2,
+                key.h * unit - pad * 2,
+            )
+            for key in self.keys
+        }
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._sync_height()
-
-    def _key_rect(self, key: KeyBox) -> QRectF:
-        unit = self._unit()
-        return QRectF(key.x * unit + self.PAD, key.y * unit + self.PAD, key.w * unit - self.PAD * 2, key.h * unit - self.PAD * 2)
+        self._rebuild_geometry()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         pal = self.pal
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        unit = self._unit()
+        unit = self._unit_val
         top = max((self.counts.get(k.code, 0) for k in self.keys), default=0)
-        show_counts = unit >= 40
-        compact = unit < 54  # narrow keys: 1,606 -> 1.6k
+        show_counts = unit >= 48
+        compact = unit < 56  # narrow keys: 1,606 -> 1.6k
         label_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
         idle_font = pixel_font(self.font(), 12)
-        count_font = pixel_font(self.font(), 12)
+        count_font = pixel_font(self.font(), 11 if unit < 56 else 12)
         radius = max(4.0, min(7.0, unit * 0.13))
+        hover_rect: QRectF | None = None
 
         for key in self.keys:
-            rect = self._key_rect(key)
+            rect = self._rects[key.code]
             count = self.counts.get(key.code, 0)
             level = heat_level(count, top, KEY_LIMITS)
             if level == 0:
@@ -145,38 +166,42 @@ class KeyboardHeatmap(ThemedWidget):
                 painter.setBrush(pal.heat(level))
                 painter.drawRoundedRect(rect, radius, radius)
             if key.code == self._hover_code:
-                painter.setPen(QPen(pal.c("text"), 2))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), radius + 1, radius + 1)
+                hover_rect = rect
 
             painter.setPen(pal.heat_text(level))
-            painter.setFont(self._fitted(label_font if level else idle_font, key.label, rect.width() - 10))
-            inner = rect.adjusted(6, 5, -6, -5)
+            painter.setFont(self._fitted(label_font if level else idle_font, key.label, rect.width() - 10, min_px=10))
+            inner = rect.adjusted(6, 4, -6, -4)
             if show_counts:
                 painter.drawText(inner, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, key.label)
                 if count:
                     color = QColor(pal.heat_text(level))
-                    color.setAlpha(190)
+                    color.setAlpha(205)
                     painter.setPen(color)
-                    painter.setFont(count_font)
-                    text = f"{count / 1000:.1f}k".replace(".0k", "k") if compact and count >= 1000 else compact_count(count)
+                    text = format_key_count(count, compact)
+                    painter.setFont(self._fitted(count_font, text, inner.width(), min_px=9))
                     painter.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, text)
             else:
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, key.label)
 
+        # Draw hover outline on top of all keys so neighbors never occlude it.
+        if hover_rect is not None:
+            painter.setPen(QPen(pal.c("text"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(hover_rect.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1, radius + 1)
+
     @staticmethod
-    def _fitted(font: QFont, text: str, width: float) -> QFont:
-        """Shrink the label font (down to 10px) so long names fit narrow keys."""
+    def _fitted(font: QFont, text: str, width: float, min_px: int = 10) -> QFont:
+        """Shrink font size down to ``min_px`` so text fits narrow keys."""
         fitted = QFont(font)
         size = font.pixelSize()
-        while size > 10 and QFontMetricsF(fitted).horizontalAdvance(text) > width:
+        while size > min_px and QFontMetricsF(fitted).horizontalAdvance(text) > width:
             size -= 1
             fitted.setPixelSize(size)
         return fitted
 
     def _key_at(self, x: float, y: float) -> KeyBox | None:
         for key in self.keys:
-            if self._key_rect(key).contains(x, y):
+            if self._rects[key.code].contains(x, y):
                 return key
         return None
 
@@ -188,7 +213,7 @@ class KeyboardHeatmap(ThemedWidget):
             self.update()
         if key:
             count = self.counts.get(key.code, 0)
-            total = sum(self.counts.values()) or 1
+            total = self._total or 1
             side = "（右）" if key.code in RIGHT_SIDE else ""
             QToolTip.showText(
                 self.mapToGlobal(event.position().toPoint() + QPoint(14, 16)),

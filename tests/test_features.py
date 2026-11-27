@@ -15,6 +15,8 @@ from app.reminder import BreakReminder
 from app.settings import autostart
 from app.settings.config import ConfigManager
 from app.ui.theme import ACCENT_PRESETS, build_palette, contrast_ratio
+from app.ui.widgets.calendar_heatmap import calendar_weeks
+from app.ui.widgets.keyboard_heatmap import format_key_count
 
 
 class FakeClock:
@@ -222,6 +224,19 @@ class ThemeContrastTests(unittest.TestCase):
                         4.5,
                         f"heat_text contrast too low for {hex_color} level={level} (dark={dark})",
                     )
+
+
+class WidgetFormattingTests(unittest.TestCase):
+    def test_heatmap_count_formats_millions_without_thousands_overflow(self) -> None:
+        self.assertEqual(format_key_count(1_200_000, compact=True), "1.2m")
+        self.assertEqual(format_key_count(2_000_000, compact=True), "2m")
+        self.assertEqual(format_key_count(1_500, compact=True), "1.5k")
+        self.assertEqual(format_key_count(1_500, compact=False), "1,500")
+
+    def test_calendar_weeks_handles_leap_year_starting_sunday(self) -> None:
+        self.assertEqual(calendar_weeks(2026), 53)
+        # 2040 is a leap year starting on Sunday -> spans 54 Monday-aligned columns.
+        self.assertEqual(calendar_weeks(2040), 54)
 
 
 if __name__ == "__main__":

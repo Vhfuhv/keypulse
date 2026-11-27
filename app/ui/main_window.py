@@ -113,7 +113,7 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(0)
         main_layout.addWidget(self._build_pagebar())
 
-        self.overview_page = OverviewPage(stats)
+        self.overview_page = OverviewPage(stats, config)
         self.analysis_page = AnalysisPage(stats)
         self.keys_page = KeysPage(stats, config)
         self.settings_page = SettingsPage(config)
@@ -363,7 +363,8 @@ class MainWindow(QMainWindow):
         self._update_status_sub()
 
         key = self.current_page_key()
-        page_token = (rev, self._scope, today_key)
+        layout_name = str(self.config.get("keyboard_layout", "87"))
+        page_token = (rev, self._scope, f"{today_key}:{layout_name}")
         if force or key == "settings" or self._rendered_token.get(key) != page_token:
             self.pages[key].refresh(self._scope)
             self._rendered_token[key] = page_token

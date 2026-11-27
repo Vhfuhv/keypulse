@@ -5,13 +5,14 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
+from app.settings.config import ConfigManager
 from app.stats.service import StatsService
 from app.ui.pages.base import SCOPE_LABELS, Page, day_label, weekday_label
 from app.ui.theme import palette
 from app.ui.widgets.charts import BarChart, Bucket, Sparkline
 from app.ui.widgets.common import Card, IconLabel, KeyCaps, ThinBar, format_count, icon_chip, repolish
 from app.ui.widgets.composition import CompositionBar
-from app.ui.widgets.keyboard_heatmap import LAYOUT_CODES
+from app.ui.widgets.keyboard_heatmap import LAYOUTS
 from app.ui.widgets.stat_cards import KpiCard
 
 
@@ -121,9 +122,10 @@ class HighlightRow(QFrame):
 
 
 class OverviewPage(Page):
-    def __init__(self, stats: StatsService) -> None:
+    def __init__(self, stats: StatsService, config: ConfigManager | None = None) -> None:
         super().__init__()
         self.stats = stats
+        self.config = config
 
         kpis = QHBoxLayout()
         kpis.setSpacing(16)
@@ -206,9 +208,13 @@ class OverviewPage(Page):
         )
 
         counts = summary["heatmap"]
-        used = sum(1 for code, count in counts.items() if code in LAYOUT_CODES and count > 0)
+        layout_name = str(self.config.get("keyboard_layout", "87")) if self.config else "87"
+        layout_keys = LAYOUTS.get(layout_name, LAYOUTS["87"])
+        layout_codes = {k.code for k in layout_keys}
+        used = sum(1 for code, count in counts.items() if code in layout_codes and count > 0)
+        layout_label = "全尺寸 104" if layout_name == "104" else "主键盘 87"
         self.kinds_card.set_value(str(summary["unique_keys"]), "种")
-        self.kinds_card.set_foot(f"主键盘 87 个键中用到了 {used} 个")
+        self.kinds_card.set_foot(f"{layout_label} 个键中用到了 {used} 个")
 
         rate = float(summary["delete_rate"])
         self.delete_card.set_value(f"{rate * 100:.1f}", "%")

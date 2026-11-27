@@ -27,6 +27,6 @@ SHIFT_SYMBOLS = {
 
 
 def infer_symbol(key_code: str, modifiers: set[str]) -> str | None:
-    if "Shift" not in modifiers:
+    if modifiers != {"Shift"}:
         return None
     return SHIFT_SYMBOLS.get(key_code)

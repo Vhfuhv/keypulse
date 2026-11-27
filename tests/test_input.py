@@ -278,6 +278,52 @@ class PrivacyAndModifierEdgeTests(unittest.TestCase):
         agg.handle_press(char_key("a", 65))
         self.assertEqual(key_totals(agg), {"ControlLeft": 1, "KeyA": 2})
 
+    def test_ctrl_shift_digit_does_not_infer_symbol(self) -> None:
+        agg = KeyEventAggregator()
+        agg.handle_press(CTRL_L)
+        agg.handle_press(SHIFT_L)
+        agg.handle_press(char_key("!", 49))
+        counts = agg.drain()
+        self.assertEqual([combo for (_m, combo) in counts.combos], ["Ctrl+Shift+1"])
+        self.assertEqual(dict(counts.symbols), {})
+
+    def test_left_right_modifier_probe_clears_stuck_side_independently(self) -> None:
+        class SideProbe:
+            def __init__(self, down_vks: set[int]) -> None:
+                self.down_vks = down_vks
+
+            def is_vk_down(self, vk: int) -> bool:
+                return vk in self.down_vks
+
+            def is_modifier_down(self, modifier_name: str) -> bool:
+                return bool(self.down_vks)
+
+            def is_modifier_code_down(self, code: str, modifier_name: str) -> bool:
+                from app.input.key_state import _MODIFIER_CODE_VKS
+
+                return _MODIFIER_CODE_VKS.get(code, -1) in self.down_vks
+
+        probe = SideProbe({0xA0})  # ShiftLeft down
+        agg = KeyEventAggregator(probe)
+        agg.handle_press(SHIFT_L)
+        # ShiftLeft release missed; later user holds ShiftRight and releases it.
+        probe.down_vks = {0xA1, 9}
+        agg.handle_press(SHIFT_R)
+        agg.handle_press(TAB)
+        agg.handle_release(TAB)
+        probe.down_vks = set()
+        agg.handle_release(SHIFT_R)
+        self.assertEqual(agg.combo_tracker.modifiers, set())
+
+    def test_same_key_after_stale_missed_release_recovers(self) -> None:
+        now = [100.0]
+        agg = KeyEventAggregator(clock=lambda: now[0])
+        agg.handle_press(char_key("l", 76))
+        # Release missed across lock screen; user returns 5 seconds later and presses L first.
+        now[0] += 5.0
+        agg.handle_press(char_key("l", 76))
+        self.assertEqual(key_totals(agg), {"KeyL": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

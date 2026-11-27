@@ -21,6 +21,19 @@ _MODIFIER_VKS = {
     "Win": (0x5B, 0x5C),
 }
 
+# Exact physical virtual-key codes for left/right modifiers so a stuck Left key
+# is still cleared when the user presses the Right key.
+_MODIFIER_CODE_VKS = {
+    "ShiftLeft": 0xA0,
+    "ShiftRight": 0xA1,
+    "ControlLeft": 0xA2,
+    "ControlRight": 0xA3,
+    "AltLeft": 0xA4,
+    "AltRight": 0xA5,
+    "MetaLeft": 0x5B,
+    "MetaRight": 0x5C,
+}
+
 
 class Win32KeyState:
     """Read key state with GetAsyncKeyState.
@@ -42,8 +55,14 @@ class Win32KeyState:
     def is_modifier_down(self, modifier_name: str) -> bool:
         vks = _MODIFIER_VKS.get(modifier_name)
         if not vks:
-            return True
+            return False
         return any(self.is_vk_down(vk) for vk in vks)
+
+    def is_modifier_code_down(self, code: str, modifier_name: str) -> bool:
+        vk = _MODIFIER_CODE_VKS.get(code)
+        if vk is not None:
+            return self.is_vk_down(vk)
+        return self.is_modifier_down(modifier_name)
 
 
 def default_key_state() -> KeyStateProbe | None:

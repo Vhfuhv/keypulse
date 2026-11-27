@@ -33,8 +33,9 @@ class KeyEventAggregator:
         self._counts = BufferedCounts()
         self._paused = False
         self._key_state = key_state
-        # Virtual-key codes currently held down, used to ignore auto-repeat.
-        self._down: set[int] = set()
+        # Virtual-key codes currently held down -> last press timestamp,
+        # used to ignore auto-repeat while recovering from missed releases.
+        self._down: dict[int, float] = {}
         self.combo_tracker = ComboTracker(key_state)
         # Continuous-typing session for the break reminder: a pause longer
         # than ``session_gap`` seconds starts a new session.
@@ -65,6 +66,9 @@ class KeyEventAggregator:
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = paused
+            if not paused:
+                self._forget_released_keys(except_vk=-1)
+                self.combo_tracker.sync_with_keyboard()
 
     def handle_press(self, raw_key: object, extended: bool | None = None) -> None:
         try:
@@ -104,17 +108,22 @@ class KeyEventAggregator:
             return
         with self._lock:
             if vk is not None:
-                self._down.discard(vk)
+                self._down.pop(vk, None)
             self.combo_tracker.release(key)
+
+    _STALE_HOLD_SECONDS = 3.0
 
     def _is_auto_repeat(self, vk: int | None) -> bool:
         """Holding a key makes Windows resend key-down; count it only once."""
         if vk is None:
             return False
+        now = self._clock()
         self._forget_released_keys(except_vk=vk)
-        if vk in self._down:
+        prev = self._down.get(vk)
+        if prev is not None and now - prev < self._STALE_HOLD_SECONDS:
+            self._down[vk] = now
             return True
-        self._down.add(vk)
+        self._down[vk] = now
         return False
 
     def _forget_released_keys(self, except_vk: int) -> None:
@@ -123,7 +132,7 @@ class KeyEventAggregator:
             return
         for held in list(self._down):
             if held != except_vk and not self._key_state.is_vk_down(held):
-                self._down.discard(held)
+                self._down.pop(held, None)
 
     def drain(self) -> BufferedCounts:
         with self._lock:

@@ -44,8 +44,10 @@ class ComboTracker:
         """Drop modifiers whose release event was missed."""
         if self._key_state is None:
             return
+        code_probe = getattr(self._key_state, "is_modifier_code_down", None)
         for code, name in list(self._held.items()):
-            if not self._key_state.is_modifier_down(name):
+            down = code_probe(code, name) if code_probe is not None else self._key_state.is_modifier_down(name)
+            if not down:
                 del self._held[code]
 
     def reset(self) -> None:

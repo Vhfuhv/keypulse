@@ -8,7 +8,7 @@ from app.stats.service import StatsService
 from app.ui.pages.base import WEEKDAYS, Page, day_label, small_unit, weekday_label
 from app.ui.widgets.calendar_heatmap import YearCalendar
 from app.ui.widgets.common import Card, ComboBox, Segmented, format_count
-from app.ui.widgets.composition import SEMANTIC_KPM, CompositionBar
+from app.ui.widgets.composition import CompositionBar
 from app.ui.widgets.day_detail_dialog import DayDetailDialog
 from app.ui.widgets.punch_card import PunchCard
 from app.ui.widgets.rank_list import RankList, RankRow
@@ -88,7 +88,7 @@ class AnalysisPage(Page):
         self.kpm_switch = Segmented(KPM_RANGES, self.kpm_range, small=True)
         self.kpm_switch.changed.connect(self._set_kpm_range)
         self.kpm_card = Card("输入速度分布（KPM）", "", right=self.kpm_switch)
-        self.kpm_bar = CompositionBar(unit="分钟", colors=SEMANTIC_KPM)
+        self.kpm_bar = CompositionBar(unit="分钟", ascending=True)
         self.kpm_card.body.addWidget(self.kpm_bar)
         self.layout_.addWidget(self.kpm_card)
 

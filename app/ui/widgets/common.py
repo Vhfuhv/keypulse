@@ -39,8 +39,8 @@ def compact_count(value: float) -> str:
 
 
 def split_combo(name: str) -> list[str]:
-    """Split ``Ctrl+Shift+F`` into keys; a literal ``+`` key survives (``Ctrl++``)."""
-    if not name or name == "-":
+    """Split ``Ctrl+Shift+F`` into keys; literal ``+`` and ``-`` keys survive."""
+    if not name or name == "—":
         return []
     return [ARROW_LABELS.get(part, part) for part in re.split(r"\+(?=.)", name)]
 

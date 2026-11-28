@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QConicalGradient, QDesktopServices, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QColorDialog,
@@ -18,14 +18,86 @@ from app.settings import autostart
 from app.settings.config import ConfigManager
 from app.ui.icons import line_icon
 from app.ui.pages.base import SCOPE_LABELS, Page
-from app.ui.theme import ACCENT_PRESETS, palette, theme
-from app.ui.widgets.common import ComboBox, Divider, IconLabel, Segmented, ToggleSwitch, repolish
+from app.ui.theme import ACCENT_PRESETS, THEME_SCHEMES, SchemeSpec, mix, palette, theme
+from app.ui.widgets.common import ComboBox, Divider, IconLabel, Segmented, ToggleSwitch, pixel_font, repolish
 
 
 RETENTION_OPTIONS = [("3 个月", 90), ("6 个月", 180), ("1 年", 365), ("2 年", 730), ("永久保留", 0)]
 THEME_OPTIONS = [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]
 WORK_OPTIONS = [25, 30, 40, 45, 50, 60, 75, 90, 120]
 REST_OPTIONS = [2, 3, 5, 10, 15]
+
+
+class SchemeCard(QAbstractButton):
+    """Tactile mini-preview button for one of the four built-in colour schemes."""
+
+    def __init__(self, spec: SchemeSpec) -> None:
+        super().__init__()
+        self.spec = spec
+        self.setCheckable(True)
+        self.setFixedHeight(78)
+        self.setMinimumWidth(130)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"{spec.name}\n{spec.subtitle}")
+        theme().changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _palette=None) -> None:
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        pal = palette()
+        spec = self.spec
+        base = spec.dark if pal.dark else spec.light
+        accent = QColor(spec.dark_accent if pal.dark else spec.default_accent)
+        peak = QColor((spec.peak_dark if pal.dark else spec.peak_light) or accent.name())
+        surface = QColor(base["surface"])
+        bg = QColor(base["bg"])
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outer = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        border_pen = QPen(pal.c("text"), 2.0) if self.isChecked() else QPen(QColor(base["border_strong"]), 1.0)
+        painter.setPen(border_pen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(outer, 11, 11)
+
+        # Mini card preview strip at top
+        preview = QRectF(9, 9, self.width() - 18, 26)
+        painter.setPen(QPen(QColor(base["border"]), 1))
+        painter.setBrush(surface)
+        painter.drawRoundedRect(preview, 6, 6)
+
+        # Mini brand mark + two faint lines on the left
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawRoundedRect(QRectF(preview.left() + 6, preview.top() + 7, 12, 12), 3.5, 3.5)
+        painter.setBrush(QColor(base["border_strong"]))
+        painter.drawRoundedRect(QRectF(preview.left() + 23, preview.top() + 9, 26, 3), 1.5, 1.5)
+        painter.drawRoundedRect(QRectF(preview.left() + 23, preview.top() + 14.5, 18, 2.5), 1.25, 1.25)
+
+        # Mini 4-bar chart on the right (tallest bar uses scheme peak colour)
+        soft_bar = mix(accent, surface, 0.48)
+        heights = (6.0, 10.0, 15.0, 8.5)
+        bar_w = 5.0
+        gap = 3.0
+        start_x = preview.right() - 7 - len(heights) * bar_w - (len(heights) - 1) * gap
+        base_y = preview.bottom() - 5
+        for idx, bh in enumerate(heights):
+            painter.setBrush(peak if idx == 2 else soft_bar)
+            painter.drawRoundedRect(QRectF(start_x + idx * (bar_w + gap), base_y - bh, bar_w, bh), 1.5, 1.5)
+
+        # Title + subtitle
+        title_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
+        sub_font = pixel_font(self.font(), 10)
+        painter.setFont(title_font)
+        painter.setPen(QColor(base["text"]))
+        text_w = self.width() - 20
+        painter.drawText(QRectF(10, 40, text_w, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, spec.name)
+
+        painter.setFont(sub_font)
+        painter.setPen(QColor(base["muted"]))
+        elided_sub = QFontMetricsF(sub_font).elidedText(spec.subtitle, Qt.TextElideMode.ElideRight, text_w)
+        painter.drawText(QRectF(10, 56, text_w, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_sub)
 
 
 class AccentSwatch(QAbstractButton):
@@ -54,8 +126,9 @@ class AccentSwatch(QAbstractButton):
             painter.drawEllipse(center, 13, 13)
         painter.setPen(Qt.PenStyle.NoPen)
         if self.color:
+            painter.setPen(QPen(pal.c("border_strong"), 1))
             painter.setBrush(QColor(self.color))
-            painter.drawEllipse(center, 10, 10)
+            painter.drawEllipse(center, 9.5, 9.5)
             return
         gradient = QConicalGradient(center, 90)
         for stop, color in enumerate(("#F43F5E", "#F59E0B", "#EAB308", "#22C55E", "#06B6D4", "#3B82F6", "#8B5CF6", "#F43F5E")):
@@ -204,6 +277,20 @@ class SettingsPage(Page):
         self.theme_switch = Segmented(THEME_OPTIONS, theme().mode)
         self.theme_switch.changed.connect(theme().set_mode)
         look.add_row("主题", "跟随系统会根据 Windows 的深色/浅色模式自动切换", self.theme_switch)
+
+        scheme_row = QWidget()
+        scheme_row.setObjectName("Transparent")
+        scheme_layout = QHBoxLayout(scheme_row)
+        scheme_layout.setContentsMargins(0, 2, 0, 2)
+        scheme_layout.setSpacing(10)
+        self.scheme_cards: list[SchemeCard] = []
+        for spec in THEME_SCHEMES:
+            card = SchemeCard(spec)
+            card.clicked.connect(lambda _c=False, sid=spec.id: theme().set_scheme(sid))
+            self.scheme_cards.append(card)
+            scheme_layout.addWidget(card, 1)
+        look.add_row("配色方案", "四套内置低饱和主题，切换时会同步纸面底色、构成条与默认主色", extra=scheme_row)
+
         swatch_row = QWidget()
         swatch_row.setObjectName("Transparent")
         swatch_layout = QHBoxLayout(swatch_row)
@@ -223,7 +310,7 @@ class SettingsPage(Page):
         self.hex_label.setObjectName("Hex")
         swatch_layout.addWidget(self.hex_label)
         swatch_layout.addStretch(1)
-        look.add_row("强调色", "用于图表、热力图和选中状态；深色模式会自动提亮，浅色的强调色会自动配深色文字", extra=swatch_row)
+        look.add_row("强调色", "可在当前配色方案上单独微调主色；深色模式会自动提亮以保证清晰可读", extra=swatch_row)
         column.addWidget(look)
 
         data = SettingsSection("数据")
@@ -296,6 +383,9 @@ class SettingsPage(Page):
     def _sync_theme(self, _palette=None) -> None:
         manager = theme()
         self.theme_switch.set_value(manager.mode)
+        for card in self.scheme_cards:
+            card.setChecked(card.spec.id == manager.scheme)
+            card.update()
         preset = False
         for swatch in self.swatches:
             match = swatch.color.upper() == manager.accent.upper()

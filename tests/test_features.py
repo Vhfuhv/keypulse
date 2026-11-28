@@ -15,8 +15,9 @@ from app.reminder import BreakReminder
 from app.settings import autostart
 from app.settings.config import ConfigManager
 from app.stats.ergonomics import ergonomic_breakdown, finger_label
-from app.ui.theme import ACCENT_PRESETS, build_palette, contrast_ratio
+from app.ui.theme import ACCENT_PRESETS, DEFAULT_SCHEME, THEME_SCHEMES, ThemeManager, build_palette, contrast_ratio
 from app.ui.widgets.calendar_heatmap import calendar_weeks
+from app.ui.widgets.common import split_combo
 from app.ui.widgets.keyboard_heatmap import format_key_count
 
 
@@ -201,30 +202,65 @@ class ConfigManagerTests(unittest.TestCase):
 class ThemeContrastTests(unittest.TestCase):
     def test_accents_meet_wcag_contrast_in_light_and_dark_modes(self) -> None:
         candidates = [color for color, _name in ACCENT_PRESETS] + ["#FFFFFF", "#FEF08A", "#000000", "#1E293B"]
-        for dark in (False, True):
-            for hex_color in candidates:
-                pal = build_palette(dark, hex_color)
-                self.assertGreaterEqual(
-                    contrast_ratio(pal.accent, pal.surface),
-                    3.0,
-                    f"accent contrast too low for {hex_color} (dark={dark})",
-                )
-                self.assertGreaterEqual(
-                    contrast_ratio(pal.accent_text, pal.surface),
-                    4.5,
-                    f"accent_text contrast too low for {hex_color} (dark={dark})",
-                )
-                self.assertGreaterEqual(
-                    contrast_ratio(pal.on_accent, pal.accent),
-                    4.5,
-                    f"on_accent contrast too low for {hex_color} (dark={dark})",
-                )
-                for level in range(1, 6):
+        for spec in THEME_SCHEMES:
+            for dark in (False, True):
+                for hex_color in candidates:
+                    pal = build_palette(dark, hex_color, spec.id)
                     self.assertGreaterEqual(
-                        contrast_ratio(pal.heat_text(level), pal.heat(level)),
-                        4.5,
-                        f"heat_text contrast too low for {hex_color} level={level} (dark={dark})",
+                        contrast_ratio(pal.accent, pal.surface),
+                        3.0,
+                        f"accent contrast too low for {spec.id}/{hex_color} (dark={dark})",
                     )
+                    self.assertGreaterEqual(
+                        contrast_ratio(pal.accent_text, pal.surface),
+                        4.5,
+                        f"accent_text contrast too low for {spec.id}/{hex_color} (dark={dark})",
+                    )
+                    self.assertGreaterEqual(
+                        contrast_ratio(pal.peak_text, pal.surface),
+                        4.5,
+                        f"peak_text contrast too low for {spec.id}/{hex_color} (dark={dark})",
+                    )
+                    self.assertGreaterEqual(
+                        contrast_ratio(pal.on_accent, pal.accent),
+                        4.5,
+                        f"on_accent contrast too low for {spec.id}/{hex_color} (dark={dark})",
+                    )
+                    for level in range(1, 6):
+                        self.assertGreaterEqual(
+                            contrast_ratio(pal.heat_text(level), pal.heat(level)),
+                            4.5,
+                            f"heat_text contrast too low for {spec.id}/{hex_color} level={level} (dark={dark})",
+                        )
+
+    def test_default_scheme_and_switching_schemes_updates_accent_and_peak(self) -> None:
+        self.assertEqual(DEFAULT_SCHEME, "pine")
+        self.assertEqual([s.id for s in THEME_SCHEMES], ["pine", "braun", "slate", "terra"])
+        temp_dir = Path(tempfile.mkdtemp())
+        try:
+            cfg = ConfigManager(temp_dir / "settings.json")
+            manager = ThemeManager(cfg)
+            self.assertEqual(manager.scheme, "pine")
+            self.assertEqual(manager.accent, "#26855E")
+
+            manager.set_scheme("braun")
+            self.assertEqual(manager.scheme, "braun")
+            self.assertEqual(manager.accent, "#3F3F46")
+            self.assertEqual(cfg.get("scheme"), "braun")
+            self.assertEqual(cfg.get("accent"), "#3F3F46")
+            braun_light = build_palette(False, manager.accent, "braun")
+            self.assertEqual(braun_light.peak, "#E85933")
+            self.assertTrue(len(braun_light.comp_colors) == 6)
+
+            # Customizing accent on top of a scheme keeps the scheme background
+            # and falls back to monochrome composition bars (no colour clash).
+            manager.set_accent("#426BE0")
+            custom_pal = build_palette(False, manager.accent, manager.scheme)
+            self.assertEqual(custom_pal.scheme, "braun")
+            self.assertEqual(custom_pal.comp_colors, ())
+            self.assertEqual(custom_pal.peak, custom_pal.accent)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 class WidgetFormattingTests(unittest.TestCase):
@@ -238,6 +274,16 @@ class WidgetFormattingTests(unittest.TestCase):
         self.assertEqual(calendar_weeks(2026), 53)
         # 2040 is a leap year starting on Sunday -> spans 54 Monday-aligned columns.
         self.assertEqual(calendar_weeks(2040), 54)
+
+    def test_split_combo_preserves_minus_and_plus_keys(self) -> None:
+        self.assertEqual(split_combo("-"), ["-"])
+        self.assertEqual(split_combo("+"), ["+"])
+        self.assertEqual(split_combo("Ctrl+-"), ["Ctrl", "-"])
+        self.assertEqual(split_combo("Ctrl++"), ["Ctrl", "+"])
+        self.assertEqual(split_combo("Num -"), ["Num -"])
+        self.assertEqual(split_combo("Num +"), ["Num +"])
+        self.assertEqual(split_combo(""), [])
+        self.assertEqual(split_combo("—"), [])
 
 
 class ErgonomicsTests(unittest.TestCase):

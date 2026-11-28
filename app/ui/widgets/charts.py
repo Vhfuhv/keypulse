@@ -121,8 +121,13 @@ class BarChart(ThemedWidget):
             if bucket.value <= 0:
                 continue
             h = max(2.0, plot.height() * bucket.value / top)
-            strong = i in (peak, self._hover)
-            painter.setBrush(pal.c("accent") if strong else pal.accent_mix(72))
+            if i == peak:
+                bar_color = pal.c("peak")
+            elif i == self._hover:
+                bar_color = pal.c("accent")
+            else:
+                bar_color = pal.accent_mix(58)
+            painter.setBrush(bar_color)
             painter.drawPath(top_rounded_bar(x, plot.bottom() - h, bar_w, h, 4))
             if i == peak:
                 peak_font = pixel_font(self.font(), 12, QFont.Weight.DemiBold)
@@ -131,7 +136,7 @@ class BarChart(ThemedWidget):
                 px = max(plot.left(), min(plot.right() - peak_w, x + bar_w / 2 - peak_w / 2))
                 py = max(2.0, plot.bottom() - h - 22)
                 peak_rect = QRectF(px, py, peak_w, 18)
-                painter.setPen(pal.c("accent_text"))
+                painter.setPen(pal.c("peak_text"))
                 painter.setFont(peak_font)
                 painter.drawText(peak_rect, Qt.AlignmentFlag.AlignCenter, peak_text)
                 painter.setFont(axis_font)

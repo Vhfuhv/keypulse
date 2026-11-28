@@ -4,23 +4,23 @@ from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath
 from PySide6.QtWidgets import QToolTip
 
-from app.ui.theme import Palette, mix
+from app.ui.theme import Palette
 from app.ui.widgets.common import ThemedWidget, format_count, pixel_font
 
 # Accent strength for monochrome mode; 0 means a neutral grey.
-WEIGHTS = (100, 70, 48, 30, 16, 0)
-
-# Harmonious semantic hues for multi-colour breakdowns (keys & KPM speed tiers).
-SEMANTIC_KEYS = (None, "#0E9484", "#3B82F6", "#E5484D", "#8B5CF6", "#94A3B8")
-SEMANTIC_KPM = ("#94A3B8", "#0E9484", "#3B82F6", "#EA580C")
+WEIGHTS = (100, 72, 50, 32, 18, 0)
+ASCENDING_WEIGHTS = (18, 42, 72, 100)
 
 
-def category_color(pal: Palette, index: int, palette_override: tuple[str | None, ...] | None = None) -> QColor:
-    if palette_override is not None:
-        raw = palette_override[min(index, len(palette_override) - 1)]
-        if raw is None:
-            return pal.c("accent")
-        return mix(raw, "#FFFFFF", 0.85) if pal.dark else QColor(raw)
+def category_color(pal: Palette, index: int, count: int = 6, ascending: bool = False) -> QColor:
+    if ascending:
+        if index >= count - 1:
+            return pal.c("peak")
+        idx = min(index, len(ASCENDING_WEIGHTS) - 1)
+        weight = ASCENDING_WEIGHTS[idx]
+        return pal.c("border_strong") if index == 0 else pal.accent_mix(weight)
+    if pal.comp_colors:
+        return QColor(pal.comp_colors[min(index, len(pal.comp_colors) - 1)])
     weight = WEIGHTS[min(index, len(WEIGHTS) - 1)]
     return pal.accent_mix(weight) if weight else pal.c("border_strong")
 
@@ -31,10 +31,10 @@ class CompositionBar(ThemedWidget):
     BAR_H = 12
     LEGEND_TOP = 28
 
-    def __init__(self, unit: str = "次", colors: tuple[str | None, ...] | None = None) -> None:
+    def __init__(self, unit: str = "次", ascending: bool = False) -> None:
         super().__init__()
         self.unit = unit
-        self._colors = colors
+        self._ascending = ascending
         self.items: list[tuple[str, int]] = []
         self._segments: list[tuple[QRectF, int]] = []
         self.setMouseTracking(True)
@@ -65,7 +65,7 @@ class CompositionBar(ThemedWidget):
             for i, count in visible:
                 w = usable * count / total
                 rect = QRectF(x, 0, w, self.BAR_H)
-                painter.setBrush(category_color(pal, i, self._colors))
+                painter.setBrush(category_color(pal, i, len(self.items), self._ascending))
                 painter.drawRect(rect)
                 self._segments.append((rect, i))
                 x += w + gap
@@ -82,7 +82,7 @@ class CompositionBar(ThemedWidget):
         for i, (name, count) in enumerate(self.items):
             x = i * col_w
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(category_color(pal, i, self._colors))
+            painter.setBrush(category_color(pal, i, len(self.items), self._ascending))
             painter.drawRoundedRect(QRectF(x, y + 3, 10, 10), 3, 3)
             painter.setFont(name_font)
             painter.setPen(pal.c("text2"))

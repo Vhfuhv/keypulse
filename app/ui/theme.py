@@ -13,16 +13,114 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 
+@dataclass(frozen=True)
+class SchemeSpec:
+    id: str
+    name: str
+    subtitle: str
+    default_accent: str
+    dark_accent: str
+    light: dict[str, str]
+    dark: dict[str, str]
+    comp_light: tuple[str, ...]
+    comp_dark: tuple[str, ...]
+    peak_light: str | None = None
+    peak_dark: str | None = None
+
+
+THEME_SCHEMES: tuple[SchemeSpec, ...] = (
+    SchemeSpec(
+        id="pine",
+        name="霜白松绿",
+        subtitle="纸白松针绿 · 护眼耐看",
+        default_accent="#26855E",
+        dark_accent="#5FD19C",
+        light=dict(
+            bg="#F8F9F7", sidebar="#F2F4F0", surface="#FFFFFF", surface2="#F3F5F2", surface3="#EAECE8",
+            border="#E4E7E1", border_strong="#CED4CB", text="#1B1F1C", text2="#525B55", muted="#7F8A83",
+            seg_on="#FFFFFF", good="#26855E", warn="#C07414", danger="#D14343", toast_bg="#1B1F1C",
+        ),
+        dark=dict(
+            bg="#161A17", sidebar="#1B1F1C", surface="#1F2420", surface2="#262C27", surface3="#303731",
+            border="#323A34", border_strong="#465149", text="#F2F6F2", text2="#B4BFB7", muted="#828D85",
+            seg_on="#303731", good="#5FD19C", warn="#F4C430", danger="#FB7D7D", toast_bg="#29302B",
+        ),
+        comp_light=("#26855E", "#4EA57F", "#7BC0A1", "#A9D6C1", "#CCE4D8", "#E2EDE7"),
+        comp_dark=("#5FD19C", "#48AE7E", "#388964", "#2E6A4F", "#3A5448", "#48564F"),
+    ),
+    SchemeSpec(
+        id="braun",
+        name="博朗石墨",
+        subtitle="工业黑白灰 · 峰值朱红",
+        default_accent="#3F3F46",
+        dark_accent="#F0F0F3",
+        light=dict(
+            bg="#F7F7F5", sidebar="#EFEFEC", surface="#FFFFFF", surface2="#F2F2EF", surface3="#E9E9E5",
+            border="#E4E4DF", border_strong="#CECEC7", text="#1B1B1F", text2="#55555E", muted="#85858E",
+            seg_on="#FFFFFF", good="#2F855E", warn="#C27416", danger="#D14343", toast_bg="#1B1B1F",
+        ),
+        dark=dict(
+            bg="#161618", sidebar="#1A1A1E", surface="#1F1F23", surface2="#26262B", surface3="#303036",
+            border="#323239", border_strong="#484852", text="#F6F6F8", text2="#B2B2BD", muted="#80808C",
+            seg_on="#303036", good="#58E391", warn="#FCD34D", danger="#FB7D7D", toast_bg="#2B2B32",
+        ),
+        comp_light=("#3F3F46", "#64646E", "#8A8A94", "#AEAEB8", "#CDCDD4", "#E3E3E8"),
+        comp_dark=("#F0F0F3", "#B9B9C4", "#888894", "#62626D", "#484852", "#383840"),
+        peak_light="#E85933",
+        peak_dark="#FF7457",
+    ),
+    SchemeSpec(
+        id="slate",
+        name="清爽岩蓝",
+        subtitle="灰白清透 · 沉稳靛蓝",
+        default_accent="#426BE0",
+        dark_accent="#7C9EFF",
+        light=dict(
+            bg="#F7F8FB", sidebar="#EFF2F8", surface="#FFFFFF", surface2="#F2F4F9", surface3="#E8ECF3",
+            border="#E3E7F0", border_strong="#CCD3E2", text="#171B26", text2="#545E73", muted="#828BA0",
+            seg_on="#FFFFFF", good="#249063", warn="#C07414", danger="#D6454D", toast_bg="#171B26",
+        ),
+        dark=dict(
+            bg="#151820", sidebar="#191D27", surface="#1E222D", surface2="#252A38", surface3="#2E3546",
+            border="#303748", border_strong="#454E66", text="#F3F6FC", text2="#B0BACF", muted="#7E89A2",
+            seg_on="#2E3546", good="#4ADBA0", warn="#FCD34D", danger="#FB7D7D", toast_bg="#292F3E",
+        ),
+        comp_light=("#426BE0", "#688CE8", "#91AEEF", "#B7CBF5", "#D3DFF7", "#E4EAF6"),
+        comp_dark=("#7C9EFF", "#6183DF", "#4A68B5", "#3A508B", "#3C4868", "#434C62"),
+    ),
+    SchemeSpec(
+        id="terra",
+        name="燕麦陶土",
+        subtitle="降噪暖纸 · 赤陶莫兰迪",
+        default_accent="#B85832",
+        dark_accent="#E89874",
+        light=dict(
+            bg="#FAF8F5", sidebar="#F3EFE9", surface="#FFFFFF", surface2="#F5F2EC", surface3="#EDE7E0",
+            border="#E8E2D9", border_strong="#D6CCC0", text="#25211E", text2="#615952", muted="#8E857B",
+            seg_on="#FFFFFF", good="#3F845D", warn="#C2781E", danger="#CE4949", toast_bg="#25211E",
+        ),
+        dark=dict(
+            bg="#1A1816", sidebar="#201D1A", surface="#25221E", surface2="#2D2925", surface3="#37332D",
+            border="#39342E", border_strong="#504941", text="#F7F2EC", text2="#C0B7AD", muted="#8F867C",
+            seg_on="#37332D", good="#76C893", warn="#FCD34D", danger="#FB7D7D", toast_bg="#322D29",
+        ),
+        comp_light=("#B85832", "#D28463", "#DFB188", "#ACB69D", "#C7BFB3", "#E4DED6"),
+        comp_dark=("#E89874", "#C98060", "#B59472", "#7E8A73", "#776E66", "#564F49"),
+    ),
+)
+SCHEME_MAP: dict[str, SchemeSpec] = {s.id: s for s in THEME_SCHEMES}
+DEFAULT_SCHEME = THEME_SCHEMES[0].id
+
 ACCENT_PRESETS: list[tuple[str, str]] = [
-    ("#3B6CF6", "钴蓝"),
-    ("#6556E8", "靛紫"),
-    ("#0E9484", "青绿"),
-    ("#16A34A", "翠绿"),
-    ("#DD6B20", "橙"),
-    ("#E5484D", "珊瑚红"),
-    ("#D6336C", "玫红"),
-    ("#C99A06", "琥珀金"),
-    ("#475569", "石墨"),
+    ("#26855E", "松针绿"),
+    ("#3F3F46", "博朗石墨"),
+    ("#426BE0", "岩板蓝"),
+    ("#B85832", "赤陶棕"),
+    ("#108278", "青黛"),
+    ("#5E5CE0", "雾靛紫"),
+    ("#B55E10", "琥珀棕"),
+    ("#C63B62", "梅子红"),
+    ("#5B6B80", "石板灰"),
 ]
 DEFAULT_ACCENT = ACCENT_PRESETS[0][0]
 THEME_MODES = ("light", "dark", "system")
@@ -96,6 +194,7 @@ def _hex(color: str | QColor) -> str:
 @dataclass(frozen=True)
 class Palette:
     dark: bool
+    scheme: str
     bg: str
     sidebar: str
     surface: str
@@ -121,6 +220,9 @@ class Palette:
     accent_soft: str
     accent_text: str
     on_accent: str
+    peak: str
+    peak_text: str
+    comp_colors: tuple[str, ...]
     toast_bg: str
 
     def c(self, name: str) -> QColor:
@@ -142,24 +244,23 @@ class Palette:
         return QColor(_best_ink(self.heat(level)))
 
 
-LIGHT = dict(
-    bg="#F6F3EC", sidebar="#F1EDE4", surface="#FFFDF9", surface2="#F3EFE6", surface3="#EAE4D8",
-    border="#E6DFD3", border_strong="#D4CBB9", text="#1F1D1A", text2="#57534E", muted="#857D72",
-    seg_on="#FFFDF9", good="#15803D", warn="#C26D0A", danger="#DC2626", toast_bg="#1F1D1A",
-)
-DARK = dict(
-    bg="#161513", sidebar="#1C1B18", surface="#21201C", surface2="#292722", surface3="#323029",
-    border="#33302A", border_strong="#46423A", text="#F4F0E8", text2="#B8B1A5", muted="#847D72",
-    seg_on="#323029", good="#34D399", warn="#FBBF24", danger="#F87171", toast_bg="#2E2C27",
-)
+LIGHT = dict(SCHEME_MAP[DEFAULT_SCHEME].light)
+DARK = dict(SCHEME_MAP[DEFAULT_SCHEME].dark)
 
 
-def build_palette(dark: bool, accent: str) -> Palette:
-    base = dict(DARK if dark else LIGHT)
+def build_palette(dark: bool, accent: str, scheme: str = DEFAULT_SCHEME) -> Palette:
+    spec = SCHEME_MAP.get(scheme, SCHEME_MAP[DEFAULT_SCHEME])
+    base = dict(spec.dark if dark else spec.light)
     surface = base["surface"]
-    accent_base = normalize_hex(accent) or DEFAULT_ACCENT
+    accent_base = normalize_hex(accent) or spec.default_accent
+    is_scheme_default = accent_base == spec.default_accent.upper()
     if dark:
-        lifted = mix(accent_base, "#FFFFFF", 0.82)
+        if is_scheme_default:
+            lifted = QColor(spec.dark_accent)
+        elif luminance(accent_base) < 0.04:
+            lifted = mix(accent_base, "#FFFFFF", 0.25)
+        else:
+            lifted = mix(accent_base, "#FFFFFF", 0.82)
         accent_color = _ensure_contrast(lifted, surface, 3.0, "#FFFFFF")
         accent_strong = mix(accent_color, "#FFFFFF", 0.78)
         accent_text = _ensure_contrast(accent_color, surface, 4.5, "#FFFFFF")
@@ -168,9 +269,21 @@ def build_palette(dark: bool, accent: str) -> Palette:
         accent_strong = mix(accent_color, "#000000", 0.84)
         accent_text = _ensure_contrast(accent_color, surface, 4.5, "#000000")
     on_accent = _best_ink(accent_color)
+
+    raw_peak = (spec.peak_dark if dark else spec.peak_light) if is_scheme_default else None
+    if raw_peak:
+        target = "#FFFFFF" if dark else "#000000"
+        peak_color = _ensure_contrast(raw_peak, surface, 3.0, target)
+        peak_text_color = _ensure_contrast(peak_color, surface, 4.5, target)
+    else:
+        peak_color = accent_color
+        peak_text_color = accent_text
+
+    comp_colors = (spec.comp_dark if dark else spec.comp_light) if is_scheme_default else ()
     return Palette(
         dark=dark,
-        good_bg=_hex(mix(base["good"], surface, 0.12 if dark else 0.10)),
+        scheme=spec.id,
+        good_bg=_hex(mix(base["good"], surface, 0.14 if dark else 0.10)),
         good_border=_hex(mix(base["good"], surface, 0.25)),
         warn_bg=_hex(mix(base["warn"], surface, 0.12 if dark else 0.10)),
         danger_bg=_hex(mix(base["danger"], surface, 0.12 if dark else 0.08)),
@@ -181,6 +294,9 @@ def build_palette(dark: bool, accent: str) -> Palette:
         accent_soft=_hex(mix(accent_color, surface, 0.12)),
         accent_text=_hex(accent_text),
         on_accent=on_accent,
+        peak=_hex(peak_color),
+        peak_text=_hex(peak_text_color),
+        comp_colors=comp_colors,
         **base,
     )
 
@@ -193,11 +309,14 @@ class ThemeManager(QObject):
         self.config = config
         mode = str(config.get("theme", "system")) if config else "light"
         self.mode = mode if mode in THEME_MODES else "system"
-        self.accent = normalize_hex(config.get("accent", DEFAULT_ACCENT)) if config else DEFAULT_ACCENT
-        self.accent = self.accent or DEFAULT_ACCENT
-        self.palette = build_palette(False, self.accent)
+        scheme = str(config.get("scheme", DEFAULT_SCHEME)) if config else DEFAULT_SCHEME
+        self.scheme = scheme if scheme in SCHEME_MAP else DEFAULT_SCHEME
+        fallback_accent = SCHEME_MAP[self.scheme].default_accent
+        self.accent = normalize_hex(config.get("accent", fallback_accent)) if config else fallback_accent
+        self.accent = self.accent or fallback_accent
+        self.palette = build_palette(False, self.accent, self.scheme)
         app = QGuiApplication.instance()
-        if app is not None:
+        if isinstance(app, QGuiApplication):
             app.styleHints().colorSchemeChanged.connect(self._on_system_scheme)
 
     def set_mode(self, mode: str) -> None:
@@ -206,6 +325,19 @@ class ThemeManager(QObject):
         self.mode = mode
         if self.config:
             self.config.set("theme", mode)
+        self.apply()
+
+    def set_scheme(self, scheme: str) -> None:
+        if scheme not in SCHEME_MAP:
+            return
+        spec = SCHEME_MAP[scheme]
+        if scheme == self.scheme and self.accent.upper() == spec.default_accent.upper():
+            return
+        self.scheme = scheme
+        self.accent = spec.default_accent
+        if self.config:
+            self.config.set("scheme", scheme)
+            self.config.set("accent", spec.default_accent)
         self.apply()
 
     def set_accent(self, accent: str) -> None:
@@ -220,12 +352,12 @@ class ThemeManager(QObject):
     def is_dark(self) -> bool:
         if self.mode == "system":
             app = QGuiApplication.instance()
-            return bool(app) and app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+            return isinstance(app, QGuiApplication) and app.styleHints().colorScheme() == Qt.ColorScheme.Dark
         return self.mode == "dark"
 
     def apply(self) -> None:
         app = QGuiApplication.instance()
-        if app is not None:
+        if isinstance(app, QGuiApplication):
             hints = app.styleHints()
             # Telling Qt the scheme also gives Windows a matching (dark) title bar.
             # "Unknown" hands control back to the operating system.
@@ -237,10 +369,11 @@ class ThemeManager(QObject):
             hints.blockSignals(True)
             hints.setColorScheme(wanted)
             hints.blockSignals(False)
-        self.palette = build_palette(self.is_dark(), self.accent)
-        if app is not None:
+        self.palette = build_palette(self.is_dark(), self.accent, self.scheme)
+        if isinstance(app, QGuiApplication):
             app.setPalette(qt_palette(self.palette))
-            app.setStyleSheet(build_stylesheet(self.palette))
+            if hasattr(app, "setStyleSheet"):
+                app.setStyleSheet(build_stylesheet(self.palette))
         self.changed.emit(self.palette)
 
     def _on_system_scheme(self, _scheme) -> None:

@@ -48,7 +48,7 @@ class PaperCanvas(ThemedWidget):
 
     def _dot_tile(self) -> QPixmap:
         pal = self.pal
-        key = (pal.bg, pal.dark)
+        key = (pal.bg, pal.muted, pal.dark)
         if self._tile is not None and self._tile_key == key:
             return self._tile
         tile = QPixmap(self.STEP, self.STEP)

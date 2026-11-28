@@ -8,10 +8,10 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLay
 from app.settings.config import ConfigManager
 from app.stats.service import StatsService
 from app.ui.pages.base import SCOPE_LABELS, Page, day_label, small_unit, weekday_label
-from app.ui.theme import palette
+from app.ui.theme import palette, theme
 from app.ui.widgets.charts import BarChart, Bucket, Sparkline
 from app.ui.widgets.common import Card, Divider, IconLabel, KeyCaps, ThinBar, format_count, icon_chip, repolish
-from app.ui.widgets.composition import SEMANTIC_KEYS, CompositionBar
+from app.ui.widgets.composition import CompositionBar
 from app.ui.widgets.keyboard_heatmap import LAYOUTS
 
 
@@ -308,9 +308,18 @@ class OverviewPage(Page):
         details.setCursor(Qt.CursorShape.PointingHandCursor)
         details.clicked.connect(lambda: self.navigate.emit("keys"))
         self.composition_card = Card("按键构成", "", right=details)
-        self.composition = CompositionBar(colors=SEMANTIC_KEYS)
+        self.composition = CompositionBar()
         self.composition_card.body.addWidget(self.composition)
         self.layout_.addWidget(self.composition_card)
+        theme().changed.connect(self._update_legend)
+        self._update_legend()
+
+    def _update_legend(self, _palette=None) -> None:
+        p = palette()
+        self.legend.setText(
+            f'<span style="color:{p.accent};">■</span>&nbsp;按键&nbsp;&nbsp;'
+            f'<span style="color:{p.text2};">┄</span>&nbsp;均值'
+        )
 
     def refresh(self, scope: str) -> None:
         now = datetime.now()
@@ -354,11 +363,7 @@ class OverviewPage(Page):
         self.trend_peak_badge.setText(
             f"PEAK {format_count(best_bucket.value)}" if best_bucket and best_bucket.value else ""
         )
-        p = palette()
-        self.legend.setText(
-            f'<span style="color:{p.accent};">■</span>&nbsp;按键&nbsp;&nbsp;'
-            f'<span style="color:{p.text2};">┄</span>&nbsp;均值'
-        )
+        self._update_legend()
         self.chart.set_buckets(buckets)
 
         # Card 1: Top Keys & Combos
@@ -416,7 +421,7 @@ class OverviewPage(Page):
     @staticmethod
     def _set_keys(row: HighlightRow, item: tuple[str, int], target: str) -> None:
         name, count = item
-        has_data = bool(count) and name != "-"
+        has_data = bool(count) and bool(name)
         row.set_keys(name if has_data else "", f"{format_count(count)} 次" if has_data else "")
         row.set_target(target if has_data else "")
 

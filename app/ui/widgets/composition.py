@@ -4,14 +4,23 @@ from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath
 from PySide6.QtWidgets import QToolTip
 
-from app.ui.theme import Palette
+from app.ui.theme import Palette, mix
 from app.ui.widgets.common import ThemedWidget, format_count, pixel_font
 
-# Accent strength for each category; 0 means a neutral grey.
+# Accent strength for monochrome mode; 0 means a neutral grey.
 WEIGHTS = (100, 70, 48, 30, 16, 0)
 
+# Harmonious semantic hues for multi-colour breakdowns (keys & KPM speed tiers).
+SEMANTIC_KEYS = (None, "#0E9484", "#3B82F6", "#E5484D", "#8B5CF6", "#94A3B8")
+SEMANTIC_KPM = ("#94A3B8", "#0E9484", "#3B82F6", "#EA580C")
 
-def category_color(pal: Palette, index: int) -> QColor:
+
+def category_color(pal: Palette, index: int, palette_override: tuple[str | None, ...] | None = None) -> QColor:
+    if palette_override is not None:
+        raw = palette_override[min(index, len(palette_override) - 1)]
+        if raw is None:
+            return pal.c("accent")
+        return mix(raw, "#FFFFFF", 0.85) if pal.dark else QColor(raw)
     weight = WEIGHTS[min(index, len(WEIGHTS) - 1)]
     return pal.accent_mix(weight) if weight else pal.c("border_strong")
 
@@ -22,9 +31,10 @@ class CompositionBar(ThemedWidget):
     BAR_H = 12
     LEGEND_TOP = 28
 
-    def __init__(self, unit: str = "次") -> None:
+    def __init__(self, unit: str = "次", colors: tuple[str | None, ...] | None = None) -> None:
         super().__init__()
         self.unit = unit
+        self._colors = colors
         self.items: list[tuple[str, int]] = []
         self._segments: list[tuple[QRectF, int]] = []
         self.setMouseTracking(True)
@@ -55,7 +65,7 @@ class CompositionBar(ThemedWidget):
             for i, count in visible:
                 w = usable * count / total
                 rect = QRectF(x, 0, w, self.BAR_H)
-                painter.setBrush(category_color(pal, i))
+                painter.setBrush(category_color(pal, i, self._colors))
                 painter.drawRect(rect)
                 self._segments.append((rect, i))
                 x += w + gap
@@ -72,7 +82,7 @@ class CompositionBar(ThemedWidget):
         for i, (name, count) in enumerate(self.items):
             x = i * col_w
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(category_color(pal, i))
+            painter.setBrush(category_color(pal, i, self._colors))
             painter.drawRoundedRect(QRectF(x, y + 3, 10, 10), 3, 3)
             painter.setFont(name_font)
             painter.setPen(pal.c("text2"))

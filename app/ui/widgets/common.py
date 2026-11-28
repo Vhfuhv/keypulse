@@ -75,7 +75,7 @@ def keycaps_width(parts: list[str], font: QFont) -> float:
 
 
 def draw_keycaps(painter: QPainter, x: float, center_y: float, parts: list[str], pal: Palette, font: QFont) -> float:
-    """Paint keys like ``[Ctrl] + [C]``; returns the x coordinate after the last key."""
+    """Paint tactile 3D mechanical keycaps like ``[Ctrl] + [C]``."""
     metrics = QFontMetricsF(font)
     top = center_y - KEYCAP_H / 2
     for index, part in enumerate(parts):
@@ -86,14 +86,17 @@ def draw_keycaps(painter: QPainter, x: float, center_y: float, parts: list[str],
             x += KEYCAP_GAP
         width = max(KEYCAP_H, metrics.horizontalAdvance(part) + KEYCAP_PAD * 2)
         outer = QRectF(x + 0.5, top + 0.5, width - 1, KEYCAP_H - 1)
+        # Mechanical keycap 3D bottom lip + crisp top face
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(pal.c("border_strong"))
-        painter.drawRoundedRect(outer, 6, 6)
+        painter.drawRoundedRect(outer.adjusted(0, 1, 0, 1), 6, 6)
+        painter.setPen(QPen(pal.c("border_strong"), 1))
         painter.setBrush(pal.c("surface"))
-        painter.drawRoundedRect(outer.adjusted(1, 1, -1, -2), 5, 5)
+        face = outer.adjusted(0, 0, 0, -1.5)
+        painter.drawRoundedRect(face, 5.5, 5.5)
         painter.setPen(pal.c("text"))
         painter.setFont(font)
-        painter.drawText(outer.adjusted(0, 0, 0, -1), Qt.AlignmentFlag.AlignCenter, part)
+        painter.drawText(face, Qt.AlignmentFlag.AlignCenter, part)
         x += width
     return x
 

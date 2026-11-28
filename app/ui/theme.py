@@ -143,14 +143,14 @@ class Palette:
 
 
 LIGHT = dict(
-    bg="#F3F4F6", sidebar="#FAFAFB", surface="#FFFFFF", surface2="#F6F7F9", surface3="#EDEFF2",
-    border="#E4E7EB", border_strong="#D3D8DE", text="#111318", text2="#4A5260", muted="#7D8593",
-    seg_on="#FFFFFF", good="#15803D", warn="#B45309", danger="#DC2626", toast_bg="#111318",
+    bg="#F6F3EC", sidebar="#F1EDE4", surface="#FFFDF9", surface2="#F3EFE6", surface3="#EAE4D8",
+    border="#E6DFD3", border_strong="#D4CBB9", text="#1F1D1A", text2="#57534E", muted="#857D72",
+    seg_on="#FFFDF9", good="#15803D", warn="#C26D0A", danger="#DC2626", toast_bg="#1F1D1A",
 )
 DARK = dict(
-    bg="#0E1013", sidebar="#121418", surface="#16191E", surface2="#1C2026", surface3="#242930",
-    border="#252A31", border_strong="#343A45", text="#ECEEF2", text2="#A9B0BC", muted="#737B89",
-    seg_on="#2C323B", good="#34D399", warn="#FBBF24", danger="#F87171", toast_bg="#2C323B",
+    bg="#161513", sidebar="#1C1B18", surface="#21201C", surface2="#292722", surface3="#323029",
+    border="#33302A", border_strong="#46423A", text="#F4F0E8", text2="#B8B1A5", muted="#847D72",
+    seg_on="#323029", good="#34D399", warn="#FBBF24", danger="#F87171", toast_bg="#2E2C27",
 )
 
 
@@ -301,85 +301,110 @@ def build_stylesheet(p: Palette) -> str:
 
 STYLE = """
 QWidget { color: %(text)s; }
-QMainWindow, QWidget#WindowRoot, QWidget#Page, QStackedWidget#Pages { background: %(bg)s; }
+QMainWindow, QDialog { background: %(bg)s; }
+QWidget#WindowRoot, QWidget#Page, QStackedWidget#Pages { background: transparent; }
 QScrollArea { background: transparent; border: 0; }
-QScrollArea > QWidget > QWidget#Page { background: %(bg)s; }
+QScrollArea > QWidget > QWidget#Page { background: transparent; }
 QWidget#Transparent { background: transparent; }
 
-QFrame#Sidebar { background: %(sidebar)s; border: 0; border-right: 1px solid %(border)s; }
-QLabel#BrandMark { background: %(accent)s; border-radius: 10px; }
-QLabel#BrandName { font-size: 15px; font-weight: 600; }
-QLabel#BrandTagline { color: %(muted)s; font-size: 12px; }
-QPushButton#NavButton {
-    text-align: left; padding: 0 11px; min-height: 38px; max-height: 38px;
-    border: 0; border-radius: 8px; background: transparent; color: %(text2)s; font-size: 14px;
+QFrame#TopBar { background: transparent; border: 0; border-bottom: 1px solid %(border)s; }
+QLabel#BrandMark { background: %(accent)s; border-radius: 9px; }
+QLabel#BrandName { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+
+QFrame#NavPill { background: %(surface)s; border: 1px solid %(border)s; border-radius: 19px; }
+QPushButton#NavPillBtn {
+    border: 0; border-radius: 15px; padding: 0 18px; min-height: 30px; max-height: 30px;
+    background: transparent; color: %(text2)s; font-size: 13px; font-weight: 500;
 }
-QPushButton#NavButton:hover { background: %(surface3)s; }
-QPushButton#NavButton:checked { background: %(accent_soft)s; color: %(accent_text)s; font-weight: 600; }
-QFrame#StatusCard { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; }
-QLabel#StatusText { font-size: 13px; font-weight: 600; color: %(good)s; }
-QLabel#StatusText[paused="true"] { color: %(warn)s; }
-QLabel#StatusCount { font-size: 22px; font-weight: 600; }
+QPushButton#NavPillBtn:hover { background: %(surface2)s; color: %(text)s; }
+QPushButton#NavPillBtn:checked { background: %(text)s; color: %(surface)s; font-weight: 600; }
+
+QPushButton#StatusPill {
+    border: 1px solid %(border)s; border-radius: 14px; padding: 0 12px 0 8px;
+    min-height: 28px; max-height: 28px; background: %(surface)s; color: %(text2)s; font-size: 12px;
+}
+QPushButton#StatusPill:hover { background: %(surface2)s; color: %(text)s; }
+QPushButton#StatusPill[paused="true"] { border-color: %(warn)s; color: %(warn)s; background: %(warn_bg)s; }
 
 QLabel#PageTitle { font-size: 20px; font-weight: 600; }
 QLabel#PageSubtitle { color: %(muted)s; font-size: 13px; }
+QLabel#Eyebrow {
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; font-weight: 600;
+    color: %(muted)s; letter-spacing: 0.8px;
+}
+QLabel#HeroCount {
+    font-family: "Cascadia Mono", Consolas, "Segoe UI Variable Display", sans-serif;
+    font-size: 44px; font-weight: 700; color: %(text)s;
+}
+QLabel#MetricBig {
+    font-family: "Cascadia Mono", Consolas, "Segoe UI Variable Display", sans-serif;
+    font-size: 28px; font-weight: 700; color: %(text)s;
+}
 
-QFrame#Card { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; }
+QFrame#Card { background: %(surface)s; border: 1px solid %(border)s; border-radius: 16px; }
 QFrame#Card[danger="true"] { border-color: %(danger_border)s; }
 QLabel#CardTitle { font-size: 14px; font-weight: 600; }
 QLabel#CardSubtitle, QLabel#Muted { color: %(muted)s; font-size: 12px; }
 QLabel#Legend { color: %(muted)s; font-size: 12px; }
-QLabel#IconChip { background: %(surface2)s; border: 1px solid %(border)s; border-radius: 7px; }
+QLabel#IconChip { background: %(surface2)s; border: 1px solid %(border)s; border-radius: 8px; }
 QLabel#KpiLabel { color: %(text2)s; font-size: 13px; }
-QLabel#KpiValue { font-size: 28px; font-weight: 600; }
+QLabel#KpiValue {
+    font-family: "Cascadia Mono", Consolas, "Segoe UI Variable Display", sans-serif;
+    font-size: 28px; font-weight: 700;
+}
 QLabel#KpiFoot { color: %(muted)s; font-size: 12px; }
-QLabel#Delta { font-size: 12px; font-weight: 600; padding: 1px 6px; border-radius: 5px; }
+QLabel#Delta { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
 QLabel#Delta[tone="up"] { color: %(good)s; background: %(good_bg)s; }
 QLabel#Delta[tone="down"] { color: %(danger)s; background: %(danger_bg)s; }
 QLabel#Delta[tone="flat"] { color: %(text2)s; background: %(surface3)s; }
 QLabel#HighlightTitle { color: %(muted)s; font-size: 12px; }
 QLabel#HighlightValue { font-size: 14px; font-weight: 600; }
-QLabel#HighlightCount { color: %(text2)s; font-size: 13px; }
+QLabel#HighlightCount { font-family: "Cascadia Mono", Consolas, monospace; color: %(text2)s; font-size: 12px; }
 QFrame#HighlightRow { border: 0; border-top: 1px solid %(border)s; border-radius: 0; background: transparent; }
 QFrame#HighlightRow[first="true"] { border-top-color: transparent; }
-QFrame#HighlightRow[clickable="true"]:hover { background: %(surface2)s; border-radius: 8px; border-top-color: transparent; }
+QFrame#HighlightRow[clickable="true"]:hover { background: %(surface2)s; border-radius: 10px; border-top-color: transparent; }
 QLabel#StatTitle { color: %(muted)s; font-size: 12px; }
-QLabel#StatValue { font-size: 20px; font-weight: 600; }
+QLabel#StatValue {
+    font-family: "Cascadia Mono", Consolas, "Segoe UI Variable Display", sans-serif;
+    font-size: 20px; font-weight: 600;
+}
 QLabel#Note { color: %(muted)s; font-size: 12px; }
 QFrame#Divider { background: %(border)s; border: 0; min-height: 1px; max-height: 1px; }
-QFrame#VDivider { background: %(border)s; border: 0; }
+QFrame#VDivider { background: %(border)s; border: 0; min-width: 1px; max-width: 1px; }
 
-QFrame#Segmented { background: %(surface3)s; border: 0; border-radius: 9px; }
+QFrame#Segmented { background: %(surface3)s; border: 1px solid %(border)s; border-radius: 10px; }
 QPushButton#SegButton {
-    border: 1px solid transparent; border-radius: 7px; padding: 0 14px;
-    min-height: 26px; max-height: 26px; background: transparent; color: %(text2)s; font-size: 13px;
+    border: 1px solid transparent; border-radius: 7px; padding: 0 13px;
+    min-height: 26px; max-height: 26px; background: transparent; color: %(text2)s; font-size: 12px;
 }
 QPushButton#SegButton:hover { color: %(text)s; }
 QPushButton#SegButton:checked { background: %(seg_on)s; color: %(text)s; font-weight: 600; border-color: %(border)s; }
 QFrame#Segmented[size="sm"] QPushButton#SegButton { min-height: 22px; max-height: 22px; padding: 0 10px; font-size: 12px; }
 
 QPushButton {
-    min-height: 30px; padding: 0 13px; border: 1px solid %(border_strong)s; border-radius: 8px;
+    min-height: 30px; padding: 0 13px; border: 1px solid %(border_strong)s; border-radius: 9px;
     background: %(surface)s; color: %(text)s; font-size: 13px;
 }
 QPushButton:hover { background: %(surface2)s; }
 QPushButton:pressed { background: %(surface3)s; }
+QPushButton:disabled { color: %(muted)s; border-color: %(border)s; background: %(surface2)s; }
 QPushButton#PrimaryButton { background: %(accent)s; border-color: %(accent)s; color: %(on_accent)s; }
 QPushButton#PrimaryButton:hover { background: %(accent_strong)s; border-color: %(accent_strong)s; }
 QPushButton#DangerButton { color: %(danger)s; border-color: %(danger_border)s; }
 QPushButton#DangerButton:hover { background: %(danger_bg)s; }
-QPushButton#IconButton { min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; padding: 0; }
+QPushButton#IconButton { min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; padding: 0; border-radius: 16px; }
 QPushButton#LinkButton {
-    border: 0; background: transparent; color: %(accent_text)s; font-size: 12px;
+    border: 0; background: transparent; color: %(accent_text)s; font-size: 12px; font-weight: 500;
     padding: 0; min-height: 18px;
 }
 QPushButton#LinkButton:hover { text-decoration: underline; }
 
 QComboBox {
-    min-height: 30px; padding: 0 30px 0 12px; border: 1px solid %(border_strong)s; border-radius: 8px;
+    min-height: 30px; padding: 0 30px 0 12px; border: 1px solid %(border_strong)s; border-radius: 9px;
     background: %(surface)s; color: %(text)s; font-size: 13px;
 }
 QComboBox:hover { background: %(surface2)s; }
+QComboBox:disabled { color: %(muted)s; border-color: %(border)s; background: %(surface2)s; }
 QComboBox::drop-down { border: 0; width: 28px; }
 QComboBox::down-arrow { image: none; width: 0; height: 0; }
 QComboBox QAbstractItemView {
@@ -387,20 +412,22 @@ QComboBox QAbstractItemView {
     selection-background-color: %(accent_soft)s; selection-color: %(text)s;
 }
 
-QFrame#PrivacyNote { background: %(good_bg)s; border: 1px solid %(good_border)s; border-radius: 12px; }
+QFrame#PrivacyNote { background: %(good_bg)s; border: 1px solid %(good_border)s; border-radius: 16px; }
 QLabel#NoteTitle { font-size: 14px; font-weight: 600; }
 QLabel#NoteText { color: %(text2)s; font-size: 12px; }
-QLabel#SectionLabel { color: %(muted)s; font-size: 12px; font-weight: 600; }
+QLabel#SectionLabel {
+    font-family: "Cascadia Mono", Consolas, monospace; color: %(muted)s; font-size: 11px; font-weight: 600;
+}
 QLabel#SectionLabel[danger="true"] { color: %(danger)s; }
 QLabel#RowTitle { font-size: 14px; }
 QLabel#RowDesc { color: %(muted)s; font-size: 12px; }
 QLabel#PathLabel {
     font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: %(text2)s;
-    background: %(surface2)s; border: 1px solid %(border)s; border-radius: 6px; padding: 6px 10px;
+    background: %(surface2)s; border: 1px solid %(border)s; border-radius: 8px; padding: 6px 10px;
 }
 QLabel#Hex { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: %(text2)s; }
 
-QLabel#Toast { background: %(toast_bg)s; color: #FFFFFF; border-radius: 8px; padding: 9px 16px; font-size: 13px; }
+QLabel#Toast { background: %(toast_bg)s; color: #FFFFFF; border-radius: 10px; padding: 9px 16px; font-size: 13px; }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: %(border_strong)s; border-radius: 3px; min-height: 30px; margin: 0 2px; }
@@ -409,8 +436,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: 0; height: 0; }
 QScrollBar:horizontal { height: 0; }
 
-QToolTip { background: %(toast_bg)s; color: #FFFFFF; border: 1px solid %(border_strong)s; padding: 5px 8px; font-size: 12px; }
-QMenu { background: %(surface)s; border: 1px solid %(border)s; padding: 4px; }
+QToolTip { background: %(toast_bg)s; color: #FFFFFF; border: 1px solid %(border_strong)s; padding: 6px 10px; border-radius: 8px; font-size: 12px; }
+QMenu { background: %(surface)s; border: 1px solid %(border)s; border-radius: 10px; padding: 4px; }
 QMenu::item { padding: 6px 22px 6px 14px; border-radius: 6px; color: %(text)s; }
 QMenu::item:selected { background: %(accent_soft)s; color: %(text)s; }
 QMenu::item:disabled { color: %(muted)s; }

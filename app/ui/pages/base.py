@@ -21,7 +21,7 @@ class Page(QWidget):
         super().__init__()
         self.setObjectName("Page")
         self.layout_ = QVBoxLayout(self)
-        self.layout_.setContentsMargins(28, 0, 28, 28)
+        self.layout_.setContentsMargins(28, 12, 28, 28)
         self.layout_.setSpacing(16)
 
     def refresh(self, scope: str) -> None:  # pragma: no cover - overridden

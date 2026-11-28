@@ -5,10 +5,12 @@ from pathlib import Path
 import sqlite3
 
 from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -31,7 +33,40 @@ from app.ui.pages.keys import KeysPage
 from app.ui.pages.overview import OverviewPage
 from app.ui.pages.settings import SettingsPage
 from app.ui.theme import palette, theme
-from app.ui.widgets.common import Segmented, StatusDot, Toast, format_count, repolish
+from app.ui.widgets.common import Segmented, StatusDot, ThemedWidget, Toast, format_count, repolish
+
+
+class PaperCanvas(ThemedWidget):
+    """Warm paper surface with a subtle cached 16px dot-grid texture."""
+
+    STEP = 16
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tile_key: tuple[str, bool] | None = None
+        self._tile: QPixmap | None = None
+
+    def _dot_tile(self) -> QPixmap:
+        pal = self.pal
+        key = (pal.bg, pal.dark)
+        if self._tile is not None and self._tile_key == key:
+            return self._tile
+        tile = QPixmap(self.STEP, self.STEP)
+        tile.fill(pal.c("bg"))
+        dot = QColor(pal.muted)
+        dot.setAlpha(28 if pal.dark else 42)
+        painter = QPainter(tile)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(dot)
+        painter.drawEllipse(self.STEP // 2 - 1, self.STEP // 2 - 1, 2, 2)
+        painter.end()
+        self._tile = tile
+        self._tile_key = key
+        return tile
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QBrush(self._dot_tile()))
 
 
 NAV_ITEMS = [
@@ -94,24 +129,17 @@ class MainWindow(QMainWindow):
         self._active_export: _ExportTask | None = None
         self._rendered_token: dict[str, tuple[int, str, str]] = {}
         self._sidebar_token: tuple[int, str] | None = None
+        self._today_total = 0
         self.setWindowTitle("KeyPulse")
         self.setWindowIcon(app_icon())
-        self.resize(1280, 860)
-        self.setMinimumSize(1000, 680)
+        self.resize(1240, 840)
+        self.setMinimumSize(940, 660)
 
-        root = QWidget()
-        root.setObjectName("WindowRoot")
-        layout = QHBoxLayout(root)
+        root = PaperCanvas()
+        layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._build_sidebar())
-
-        main = QWidget()
-        main.setObjectName("WindowRoot")
-        main_layout = QVBoxLayout(main)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-        main_layout.addWidget(self._build_pagebar())
+        layout.addWidget(self._build_topbar())
 
         self.overview_page = OverviewPage(stats, config)
         self.analysis_page = AnalysisPage(stats)
@@ -129,10 +157,9 @@ class MainWindow(QMainWindow):
         for key, page in self.pages.items():
             page.navigate.connect(self.navigate)
             self._page_index[key] = self.stack.addWidget(scroll_wrap(page))
-        main_layout.addWidget(self.stack, 1)
-        layout.addWidget(main, 1)
+        layout.addWidget(self.stack, 1)
         self.setCentralWidget(root)
-        self.toast = Toast(main)
+        self.toast = Toast(root)
 
         self.settings_page.export_requested.connect(self.export_current)
         self.settings_page.backup_requested.connect(self.backup_database)
@@ -151,103 +178,77 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ layout
 
-    def _build_sidebar(self) -> QFrame:
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(216)
-        layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(12, 18, 12, 14)
-        layout.setSpacing(2)
+    def _build_topbar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(64)
+        layout = QGridLayout(bar)
+        layout.setContentsMargins(28, 10, 28, 10)
+        layout.setHorizontalSpacing(12)
+        layout.setColumnStretch(0, 1)
+        layout.setColumnStretch(1, 0)
+        layout.setColumnStretch(2, 1)
 
-        brand = QHBoxLayout()
-        brand.setContentsMargins(8, 0, 8, 22)
-        brand.setSpacing(10)
+        # Left: brand + live clickable status pill
+        left_wrap = QWidget()
+        left_wrap.setObjectName("Transparent")
+        left = QHBoxLayout(left_wrap)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(10)
         self.brand_mark = QLabel()
         self.brand_mark.setObjectName("BrandMark")
-        self.brand_mark.setFixedSize(34, 34)
+        self.brand_mark.setFixedSize(32, 32)
         self.brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand.addWidget(self.brand_mark)
-        names = QVBoxLayout()
-        names.setSpacing(0)
+        left.addWidget(self.brand_mark)
         name = QLabel("KeyPulse")
         name.setObjectName("BrandName")
-        tagline = QLabel("本地输入统计")
-        tagline.setObjectName("BrandTagline")
-        names.addWidget(name)
-        names.addWidget(tagline)
-        brand.addLayout(names, 1)
-        layout.addLayout(brand)
+        left.addWidget(name)
 
+        self.status_pill = QPushButton()
+        self.status_pill.setObjectName("StatusPill")
+        self.status_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_pill.clicked.connect(self.toggle_pause)
+        left.addWidget(self.status_pill)
+        left.addStretch(1)
+        layout.addWidget(left_wrap, 0, 0)
+
+        # Center: dead-centered floating editorial pill navigation
+        pill = QFrame()
+        pill.setObjectName("NavPill")
+        pill_layout = QHBoxLayout(pill)
+        pill_layout.setContentsMargins(4, 4, 4, 4)
+        pill_layout.setSpacing(2)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
         for key, text, _icon in NAV_ITEMS:
-            button = QPushButton(f"  {text}")
-            button.setObjectName("NavButton")
+            button = QPushButton(text)
+            button.setObjectName("NavPillBtn")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, k=key: self.show_page(k))
             self.nav_group.addButton(button)
             self.nav_buttons[key] = button
-            layout.addWidget(button)
-        layout.addStretch(1)
+            pill_layout.addWidget(button)
+        layout.addWidget(pill, 0, 1, Qt.AlignmentFlag.AlignCenter)
 
-        card = QFrame()
-        card.setObjectName("StatusCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        card_layout.setSpacing(0)
-        status = QHBoxLayout()
-        status.setSpacing(6)
-        self.status_dot = StatusDot()
-        self.status_label = QLabel()
-        self.status_label.setObjectName("StatusText")
-        status.addWidget(self.status_dot)
-        status.addWidget(self.status_label, 1)
-        card_layout.addLayout(status)
-        card_layout.addSpacing(8)
-        self.status_count = QLabel("0")
-        self.status_count.setObjectName("StatusCount")
-        card_layout.addWidget(self.status_count)
-        self.status_sub = QLabel()
-        self.status_sub.setObjectName("Muted")
-        self.status_sub.setWordWrap(True)
-        card_layout.addWidget(self.status_sub)
-        card_layout.addSpacing(12)
-        self.pause_button = QPushButton()
-        self.pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.pause_button.clicked.connect(self.toggle_pause)
-        card_layout.addWidget(self.pause_button)
-        layout.addWidget(card)
-        return sidebar
-
-    def _build_pagebar(self) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("WindowRoot")
-        bar.setFixedHeight(76)
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(28, 4, 28, 0)
-        layout.setSpacing(8)
-        titles = QVBoxLayout()
-        titles.setSpacing(2)
-        titles.addStretch(1)
-        self.page_title = QLabel()
-        self.page_title.setObjectName("PageTitle")
-        self.page_subtitle = QLabel()
-        self.page_subtitle.setObjectName("PageSubtitle")
-        titles.addWidget(self.page_title)
-        titles.addWidget(self.page_subtitle)
-        titles.addStretch(1)
-        layout.addLayout(titles, 1)
+        # Right: scope switch + manual refresh
+        right_wrap = QWidget()
+        right_wrap.setObjectName("Transparent")
+        right = QHBoxLayout(right_wrap)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(8)
+        right.addStretch(1)
         self.scope_switch = Segmented(list(SCOPE_LABELS.items()), self._scope)
         self.scope_switch.changed.connect(self._on_scope_changed)
-        layout.addWidget(self.scope_switch)
+        right.addWidget(self.scope_switch)
         self.refresh_button = QPushButton()
         self.refresh_button.setObjectName("IconButton")
         self.refresh_button.setToolTip("立即刷新")
         self.refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh_button.clicked.connect(self._manual_refresh)
-        layout.addWidget(self.refresh_button)
+        right.addWidget(self.refresh_button)
+        layout.addWidget(right_wrap, 0, 2)
         return bar
 
     # --------------------------------------------------------------- behaviour
@@ -265,7 +266,6 @@ class MainWindow(QMainWindow):
         scoped = key in SCOPED_PAGES
         self.scope_switch.setVisible(scoped)
         self.refresh_button.setVisible(scoped or key == "analysis")
-        self._update_titles()
         self.refresh()
 
     def navigate(self, target: str) -> None:
@@ -285,21 +285,7 @@ class MainWindow(QMainWindow):
 
     def _on_scope_changed(self, scope: str) -> None:
         self._scope = scope
-        self._update_titles()
         self.refresh()
-
-    def _update_titles(self) -> None:
-        key = self.current_page_key()
-        now = datetime.now()
-        label = SCOPE_LABELS[self._scope]
-        subtitles = {
-            "overview": f"{now.month}月{now.day}日 {WEEKDAYS[now.weekday()]} · 每 10 秒自动更新",
-            "analysis": "长期输入趋势与排行",
-            "keys": f"{label}的按键分布、快捷键与符号",
-            "settings": "记录偏好、数据与隐私",
-        }
-        self.page_title.setText(dict((k, t) for k, t, _ in NAV_ITEMS)[key])
-        self.page_subtitle.setText(subtitles[key])
 
     def _manual_refresh(self) -> None:
         self.flush_requested.emit()
@@ -317,34 +303,41 @@ class MainWindow(QMainWindow):
 
     def update_pause_ui(self) -> None:
         paused = self.aggregator.paused
-        self.status_dot.set_paused(paused)
-        self.status_label.setText("已暂停记录" if paused else "正在记录")
-        self.status_label.setProperty("paused", paused)
-        repolish(self.status_label)
-        self.pause_button.setText(" 继续记录" if paused else " 暂停记录")
-        self.pause_button.setObjectName("PrimaryButton" if paused else "")
-        repolish(self.pause_button)
-        self._update_status_sub()
-        self._update_pause_icon()
+        self.status_pill.setProperty("paused", paused)
+        repolish(self.status_pill)
+        self._refresh_status_pill()
 
-    def _update_status_sub(self) -> None:
-        if self.aggregator.paused:
-            self.status_sub.setText("暂停期间的按键不会被统计")
-        else:
-            self.status_sub.setText(f"今日按键 · 更新于 {datetime.now():%H:%M}")
-
-    def _update_pause_icon(self) -> None:
+    def _refresh_status_pill(self) -> None:
         p = palette()
         paused = self.aggregator.paused
-        self.pause_button.setIcon(line_icon("play" if paused else "pause", p.on_accent if paused else p.text, 14))
+        dot_color = p.c("warn" if paused else "good")
+        pixmap = QPixmap(12, 12)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        halo = QColor(dot_color)
+        halo.setAlpha(65)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(0, 0, 12, 12)
+        painter.setBrush(dot_color)
+        painter.drawEllipse(3, 3, 6, 6)
+        painter.end()
+        from PySide6.QtGui import QIcon
+
+        self.status_pill.setIcon(QIcon(pixmap))
+        if paused:
+            self.status_pill.setText("已暂停 · 点击继续")
+            self.status_pill.setToolTip("暂停期间的按键不会被统计，点击恢复记录")
+        else:
+            self.status_pill.setText(f"记录中 · 今日 {format_count(self._today_total)}")
+            self.status_pill.setToolTip(f"更新于 {datetime.now():%H:%M} · 点击暂停记录")
 
     def _on_theme_changed(self, _palette=None) -> None:
         p = palette()
-        self.brand_mark.setPixmap(line_pixmap("pulse", p.on_accent, 19))
-        for key, _text, icon in NAV_ITEMS:
-            self.nav_buttons[key].setIcon(line_icon(icon, p.text2, 18, checked_color=p.accent_text))
-        self.refresh_button.setIcon(line_icon("refresh", p.text2, 16))
-        self._update_pause_icon()
+        self.brand_mark.setPixmap(line_pixmap("pulse", p.on_accent, 18))
+        self.refresh_button.setIcon(line_icon("refresh", p.text2, 15))
+        self._refresh_status_pill()
         self._rendered_token.clear()
         self.refresh(force=True)  # rich-text labels embed colours
 
@@ -356,11 +349,9 @@ class MainWindow(QMainWindow):
         today_key = datetime.now().strftime("%Y-%m-%d")
         sidebar_token = (rev, today_key)
         if force or self._sidebar_token != sidebar_token:
-            if self._sidebar_token and self._sidebar_token[1] != today_key:
-                self._update_titles()
-            self.status_count.setText(format_count(self.stats.today_brief()[0]))
+            self._today_total = self.stats.today_brief()[0]
             self._sidebar_token = sidebar_token
-        self._update_status_sub()
+        self._refresh_status_pill()
 
         key = self.current_page_key()
         layout_name = str(self.config.get("keyboard_layout", "87"))
@@ -483,7 +474,6 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._update_titles()
         self.refresh()
 
     def changeEvent(self, event) -> None:  # noqa: N802
